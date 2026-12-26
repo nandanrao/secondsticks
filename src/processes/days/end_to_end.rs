@@ -1,5 +1,6 @@
 use crate::film::{count, Film};
 use serde_json::Value;
+use std::fs;
 
 #[test]
 fn days_finds_an_offset_and_saves_it_once() {
@@ -23,7 +24,6 @@ fn days_finds_an_offset_and_saves_it_once() {
     }
     film.sound("DAY 1/SOUND/LAV 1/x.wav", 900, &[]);
     film.scan();
-    assert_eq!(film.ok(&["check"])["to_do"][0], "days: 3 devices to do");
 
     let report = film.ok(&["days"]);
     let f3 = report["days"]
@@ -37,9 +37,18 @@ fn days_finds_an_offset_and_saves_it_once() {
     assert_eq!(rows["day_devices"].len(), 3);
     assert_eq!(film.ok(&["days"])["run"], Value::Null);
     assert_eq!(film.rows(), rows);
-    let checked = film.ok(&["check"]);
-    assert_eq!(
-        (count(&checked, "to_do"), count(&checked, "problems")),
-        (0, 0)
-    );
+}
+
+#[test]
+fn days_reports_files_in_several_days_or_none_every_time() {
+    let film = Film::new();
+    let a = film.sound("DAY 1/SOUND/a.wav", 300, &[]);
+    fs::copy(&a, film.path("DAY 2/SOUND/a.wav")).unwrap();
+    film.sound("elsewhere/b.wav", 400, &[]);
+    film.scan();
+    for _ in 0..2 {
+        let report = film.ok(&["days"]);
+        assert_eq!(count(&report, "several_days"), 1);
+        assert_eq!(count(&report, "no_day"), 1);
+    }
 }

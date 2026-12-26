@@ -12,8 +12,7 @@ checks the result. A separate Premiere plugin will later bring the catalog into 
 - **Part 1 (§1–7)** is the current design: finding files, cataloging them, proxies, and finding and
   reading slates. §5 has the interface of every command.
 - **Part 2 (§8–11)** is later work, not yet redesigned.
-- Built so far: `init`, `scan`, `days`, `show`, `annotate`, `undo`, and the parts of `check` that go with them
-  (see `README.md`), plus the older export code (§11).
+- Built so far: `init`, `scan`, `days`, `show`, `annotate` and `undo` (see `README.md`), plus the older export code (§11).
 
 ---
 
@@ -44,7 +43,7 @@ before editing can start.
 - every file has its scene and take, or is marked as having none, such as room tone and wild tracks
 - the files of each take are grouped, and how they line up is known
 - all of it has been checked against the script
-- every problem is fixed, or a person has seen it
+- everything the tool could not settle has an answer, or a person has seen it
 
 ### 1.2 Non-goals
 
@@ -121,7 +120,6 @@ In the usual order. `$` means it calls a paid model.
 | [`slate find`](#56-slate-find) `$` | `transcript` for sound, `scan` for picture | `slate_found` |
 | [`slate read`](#57-slate-read) `$` | `slate_found` | `slate_read` |
 | [`describe`](#58-describe) `$` | `scan` | `description` |
-| [`check`](#59-check) | whatever exists | nothing; lists problems |
 | [`show`](#510-show) | whatever exists | nothing; prints what is known |
 | [`annotate`](#511-annotate) | a file | one annotation |
 | [`undo`](#512-undo) | an earlier run | nothing; removes what that run saved |
@@ -136,6 +134,7 @@ run in any order. A proxy, if there is one, is used for small frames because it 
 - **Finished work is skipped.** `--redo` runs it again and keeps the old result.
 - **One bad file does not stop the rest.** The command reports it and carries on. Nothing is saved for it, so it is
   still unfinished and the next run picks it up.
+- **A run reports everything still unsettled** in what it covers, not only what is new (§5.9).
 - **`--dry-run`** shows what would run and, for paid commands, what it would cost.
 - **`--json`** prints one result in the same shape for every command:
 
@@ -158,11 +157,11 @@ run in any order. A proxy, if there is one, is used for small frames because it 
 
 `run` is the time stamped on every row the command wrote (§3.6).
 
-### 2.3 Fixing problems
+### 2.3 Settling what a run could not
 
-`check` lists problems. `show` gives everything known about one file. Then either run a step again,
-perhaps with another model, or save the right answer with `annotate`. `undo` takes back a whole run. A corrected problem stops being
-listed, because `check` works the list out fresh each time.
+Each command reports what it could not settle (§5.9), and `show` gives everything known about one file. Then either
+run a step again, perhaps with another model, or save the right answer with `annotate`. `undo` takes back a whole run.
+Once there is an answer, the next run no longer reports it.
 
 **What an agent may do alone**
 
@@ -177,7 +176,7 @@ This table will become a short guide shipped with the tool, so an agent in the C
 to work. Its Claude Code side can run the commands directly; ordinary chats would need a small connector later.
 
 **The person needs to see and hear what they are deciding.** `slate read` therefore keeps the frames it read and
-a short sound clip around each slate, in `work/slates/`. `show` and `check` give their paths.
+a short sound clip around each slate, in `work/slates/`. `show` and the report give their paths.
 
 ---
 
@@ -473,8 +472,8 @@ Finds the video and audio in a folder, and records what each file is and where i
 Each file is saved as it finishes, so an interrupted scan carries on where it stopped. Missing files are marked last, after
 looking at the folder a second time.
 
-A file that can be read but not probed is still recorded, without a `probe`, so that `check` can list it and the next scan
-tries again. `--redo` reads and probes everything again.
+A file that can be read but not probed is still recorded, without a `probe`, so the next scan tries it again and
+reports it again. `--redo` reads and probes everything again.
 
 **`probe`** — one per file. A few fields everything else relies on, plus all of ffprobe's output.
 *Real:*
@@ -507,7 +506,8 @@ tries again. `--redo` reads and probes everything again.
 
 This is evidence, not truth: `BADFEM_61A_001.WAV` says scene **24** inside.
 
-**`check` flags:** a file that cannot be probed; variable frame rate; a file with no current location.
+**Reports as unsettled:** a file that cannot be read or probed (as failed); variable frame rate; a file last seen in this
+folder that is not anywhere now; a `_Proxy` file with no original.
 
 **When proxies stand in for originals**, see the setting in §6.4.
 
@@ -582,7 +582,7 @@ Tried on this drive's saved details: 112 of 127 Zoom files on the four busy days
 seconds of a camera clip, against at most 6 a day for the next-best offset. The pairs were not
 checked against slates. Day 19 had only 4 clips and was unclear alone, but agreed with Day 20 to a second.
 
-**`check` flags:** a device with a clock but no offset; a file with no day in any of its locations; a file in two day
+**Reports as unsettled:** a device with a clock but no offset; a file with no day in any of its locations; a file in two day
 folders (this drive has five).
 
 ### 5.4 `proxy`
@@ -647,7 +647,7 @@ It ran at 4.3× real time, and frame count, timecode, audio channels and picture
 the original and Premiere's proxy. Expect about 5–6 GB per hour of footage. ProRes Proxy was
 rejected as the default because the real examples were over twice the size (14.8 GB per hour).
 
-**`check` flags:** an original with no proxy; a proxy that is missing; an unlinked `_Proxy` file.
+**Reports as unsettled:** an original it could not make a proxy for; a proxy that is missing.
 
 **Open:** whether our proxies attach in Premiere (§6.7, tested before this is built); Resolve, whose manual
 says names must match exactly, so `_Proxy` may not link; how many encodes to run at once.
@@ -696,7 +696,7 @@ matches the original, sends it, and saves the result.
 - `speaker` is a label within this file only, or `null`. Speaker 1 here is not speaker 1 elsewhere.
 - **No speech:** `{"text": "", "segments": [], "words": null, "prompt_version": 1}`. This counts as finished.
 
-**`check` flags:** a file with sound and no transcript.
+**Reports as unsettled:** nothing beyond files that failed.
 
 **Cost:** this drive holds about 25 hours of sound, so roughly $5–10.
 
@@ -732,7 +732,7 @@ picture search runs first and finds a slate, a later sound search that hears non
 
 **None found:** `start_s` and `end_s` empty, value `{"none": true}`. This counts as finished.
 
-**`check` flags:** a camera clip where neither search found a slate. A sound file without one is not flagged,
+**Reports as unsettled:** a camera clip where neither search found a slate. A sound file without one is not reported,
 because room tone and wild tracks have none.
 
 **Cost:** 6.2 hours of video is about 1,900 sheets; the cost is unmeasured, but expected to be a few dollars. A slate shown for less than a second can fall between two frames; the sound may still
@@ -794,8 +794,8 @@ By picture, source `picture:gemini/gemini-helium`:
 - **Anything unreadable is `null`.** The model is told not to guess. A slate that was seen but not
   heard still gets a sound row, with a clap and no scene.
 - `finds` are the `slate_found` rows used. A new find elsewhere leads to a new reading.
-- The model is **not** shown the scene list, so it is not nudged towards a listed scene. `check` compares
-  with the list afterwards.
+- The model is **not** shown the scene list, so it is not nudged towards a listed scene. The
+  report compares with the list afterwards.
 - The clap time comes only from our detector, never from the model.
 - The frames and a short sound clip are kept in `work/slates/<file ID>/` for a person to check (§2.3).
 
@@ -808,7 +808,7 @@ By picture, source `picture:gemini/gemini-helium`:
 | Soft sticks, no clap heard | sound `closes_s` is `null`; the picture gives the frame |
 | No sound (MOS) | picture only |
 
-**`check` flags**
+**Reports as unsettled**
 
 - sound and picture disagree on scene or take
 - they disagree on the closing moment by more than 2 frames
@@ -874,34 +874,36 @@ uses the same saved frames as `slate find`, so whichever runs second does not de
 The wording of the other fields will vary between clips, so nothing should depend on two matching. Comparing clips
 directly is later work (§9.3).
 
-**`check` flags:** nothing.
+**Reports as unsettled:** nothing.
 
-### 5.9 `check`
+### 5.9 What a run reports as unsettled
 
-Lists problems. Free, saves nothing, and works them out fresh each time.
+There is no separate command for finding problems, and problems are not stored. A command that looked and could not
+tell saves that as its answer, such as an empty offset or `{"none": true}`, and its report says so.
 
-| | |
-|---|---|
-| **Takes** | `check [path]` |
-| **Prints** | one entry per problem, most serious first |
-| **Exit code** | 0 even when it finds problems; look at the list |
+**The rule:** a report lists everything still unsettled in what the run covered, whether this run found it or an
+earlier one did. Finished work is skipped, so running a command again is a quick and free way to see where it stands.
 
-A step that has not been run at all is one line ("transcribe: 633 files to do"), not hundreds of problems.
+- It is worked out from the saved answers each time, so nothing can go out of date. An answer saved with `annotate` settles it.
+- Each command decides this for its own answers. One that compares several kinds of answer, such as `slate read` with
+  the recorder's label, reports where they disagree.
+- It does not change the exit code. Only files that failed do.
+- The reason a file failed is printed, not stored. The next run tries again and prints it again. For paid commands,
+  decide when building `transcribe` whether that is good enough.
 
-*Made up:*
+*Made up, from `slate read`:*
 
 ```json
-{
-  "problem": "slate_sound_picture_disagree",
+"disagree": [{
   "file": "b3f1…",
   "path": "…/DAY 21/VIDEO/A028/CLIP/A028C004_260928….MP4",
   "at_s": [5.1, 9.8],
   "sound": {"row": 840, "scene": "69A", "take": 4},
   "picture": {"row": 841, "scene": "69A", "take": 1}
-}
+}]
 ```
 
-Every check is listed with its command above.
+Each command's section says what it reports.
 
 ### 5.10 `show`
 
@@ -953,7 +955,7 @@ secondsticks annotate "…/A028C004_260928….MP4" slate_read \
   '{"scene": "69A", "take": 4, "roll": null, "closes_s": 9.41}' --start 5 --end 10
 ```
 
-*Say that a clip really has no slate, so `check` stops listing it:*
+*Say that a clip really has no slate, so `slate find` stops reporting it:*
 
 ```
 secondsticks annotate "…/A033C014_261004JJ.MP4" slate_found '{"none": true}'
@@ -1252,9 +1254,9 @@ offsets as the first survey; a few verdicts differ.
 | **Offsets by day** | is each recorder's clock offset within a few seconds of what its synced takes show? |
 | **Matching** | are the right files grouped? Count both missed and wrong files |
 | **Sync** | how many are within 2 frames? |
-| **Honesty** | of the ones that are wrong, how many did `check` flag? |
+| **Honesty** | of the ones that are wrong, how many were reported as unsettled? |
 
-The last matters most: a wrong answer that was flagged costs a minute, one that was not costs trust in everything else.
+The last matters most: a wrong answer that was reported costs a minute, one that was not costs trust in everything else.
 
 **Running on proxies.** The proxies here stand in for camera files that are on other drives, so:
 
@@ -1322,10 +1324,10 @@ This needs a person at Premiere. Record the answers here.
 ### 6.8 Order of work
 
 1. Write `dev-setup`, `dev-reset` and `dev-truth`; create the space.
-2. Build `init`, `scan`, `show`, `check`, `annotate` and `undo`. Test on both halves.
+2. Build `init`, `scan`, `show`, `annotate` and `undo`. Test on both halves.
 3. Make a few proxies by hand with the §5.4 command and do the Premiere test. Then build `proxy`.
-4. On proxies: `days`, `transcribe` (choose the model, §6.5), `slate find`, `slate read`, `describe`, adding
-   their checks to `check`. Score slates and offsets.
+4. On proxies: `days`, `transcribe` (choose the model, §6.5), `slate find`, `slate read`, `describe`.
+   Score slates and offsets.
 5. Design and build matching and sync, scored against the key.
 6. Run everything on all 32 days from the editing drive.
 
@@ -1462,7 +1464,7 @@ The script is both a check on everything and another source of information:
 - **Fill gaps:** dialogue can suggest the scene of a file whose slate is missing or unreadable. It gives the scene, not
   the take.
 - **Coverage:** which scenes have no footage?
-- **Help earlier steps:** character names for transcription, and the scene list that `check` uses, could both come from it.
+- **Help earlier steps:** character names for transcription, and the scene list that `slate read` compares with, could both come from it.
 
 Like everything else, it suggests and flags; it does not overrule a slate or a person.
 

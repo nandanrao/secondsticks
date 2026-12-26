@@ -6,6 +6,7 @@
     clippy::disallowed_macros
 )]
 
+use super::{Location, LocationEvent};
 use anyhow::{bail, Result};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -95,6 +96,26 @@ pub fn changes(before: &BTreeMap<String, Vec<String>>, added: &[At], removed: &[
     found
 }
 
+/// Files last seen inside `folder` that are not anywhere now, by the path they had.
+pub fn still_missing(
+    current: &[Location],
+    history: &[LocationEvent],
+    folder: &Path,
+) -> Vec<String> {
+    let here: HashSet<&str> = current.iter().map(|l| l.file_id.as_str()).collect();
+    let last: BTreeMap<&str, &str> = history
+        .iter()
+        .map(|e| (e.file_id.as_str(), e.path.as_str()))
+        .collect();
+    let mut missing: Vec<String> = last
+        .into_iter()
+        .filter(|(id, path)| !here.contains(id) && Path::new(path).starts_with(folder))
+        .map(|(_, path)| path.to_string())
+        .collect();
+    missing.sort();
+    missing
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -154,6 +175,29 @@ mod tests {
     fn two_new_copies_are_one_new_file_and_a_copy() {
         let found = changes(&before(&[]), &at(&[("a", "/1"), ("a", "/2")]), &[]);
         assert_eq!((found.new.len(), found.copied.len()), (1, 1));
+    }
+
+    #[test]
+    fn a_file_stays_missing_while_it_is_nowhere() {
+        let event = |file: &str, path: &str, missing| LocationEvent {
+            file_id: file.into(),
+            path: path.into(),
+            missing,
+            recorded_at: String::new(),
+        };
+        let history = [
+            event("gone", "/d/1/A", false),
+            event("gone", "/d/1/A", true),
+            event("moved", "/d/1/B", true),
+            event("moved", "/e/B", false),
+            event("elsewhere", "/e/C", true),
+        ];
+        let current = [Location {
+            file_id: "moved".into(),
+            path: "/e/B".into(),
+        }];
+        let found = still_missing(&current, &history, Path::new("/d"));
+        assert_eq!(found, ["/d/1/A"]);
     }
 
     #[test]

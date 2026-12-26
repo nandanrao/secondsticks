@@ -2,7 +2,10 @@
 
 use super::io::read::{read_all, Job, Reading};
 use super::io::walk::{self, Media, Walk};
-use crate::processes::locations::changes::{changes, gone, refuse_an_empty_folder, At};
+use crate::processes::locations::changes::{
+    changes, gone, refuse_an_empty_folder, still_missing, At,
+};
+use crate::processes::locations::Location;
 use crate::processes::{locations, proxies};
 use crate::utils::annotations::io::{self as annotations, NewAnnotation};
 use crate::utils::annotations::Kind;
@@ -97,12 +100,11 @@ pub fn run(project: &Project, folder: &Path, options: &Options) -> Result<Report
         redo: options.redo,
         added: vec![],
         removed: vec![],
-        variable_rate: vec![],
     };
     read_all(jobs, &known.probed, options.redo, |reading| {
         saver.save(reading, &mut report)
     })?;
-    let (added, mut removed, variable_rate) = (saver.added, saver.removed, saver.variable_rate);
+    let (added, mut removed) = (saver.added, saver.removed);
 
     // Look again: reading may have taken an hour, and the drive may be gone by now.
     let still_there = walk::media(&root)
@@ -120,6 +122,11 @@ pub fn run(project: &Project, folder: &Path, options: &Options) -> Result<Report
     let (linked, mut unlinked) = proxies::io::link_all(&mut writer)?;
     unlinked.retain(|(path, _)| Path::new(path).starts_with(&root));
     let changes = changes(&known.places_by_file(), &added, &removed);
+
+    let current = locations::io::current(writer.read())?;
+    let history = locations::io::history(writer.read())?;
+    let missing = still_missing(&current, &history, &root);
+    let variable_rate = variable_frame_rate(writer.read(), &current, &root)?;
 
     if !added.is_empty() || !removed.is_empty() || report.done > 0 || linked > 0 {
         report.run = Some(writer.run().to_string());
@@ -144,8 +151,6 @@ pub fn run(project: &Project, folder: &Path, options: &Options) -> Result<Report
         "copies gone (the file is still elsewhere)",
         &changes.copy_removed,
     );
-    list(&mut report, "MISSING", &changes.missing);
-    list(&mut report, "VARIABLE FRAME RATE", &variable_rate);
     if linked > 0 {
         report.say(format!("proxies linked to their originals: {linked}"));
     }
@@ -161,6 +166,14 @@ pub fn run(project: &Project, folder: &Path, options: &Options) -> Result<Report
             .collect();
         list(&mut report, "proxies not linked", &lines);
     }
+    // Everything still unsettled in this folder, not only what this scan found (plan §5.9).
+    let title = format!("MISSING, {} of them new", changes.missing.len());
+    list(&mut report, &title, &missing);
+    list(
+        &mut report,
+        "VARIABLE FRAME RATE, so they cannot be synced or proxied",
+        &variable_rate,
+    );
     if !still_there.ignored.is_empty() {
         let kinds: Vec<String> = still_there
             .ignored
@@ -175,7 +188,8 @@ pub fn run(project: &Project, folder: &Path, options: &Options) -> Result<Report
     report.detail("copied", &changes.copied);
     report.detail("returned", &changes.returned);
     report.detail("copy_removed", &changes.copy_removed);
-    report.detail("missing", &changes.missing);
+    report.detail("missing", &missing);
+    report.detail("newly_missing", &changes.missing);
     report.detail("variable_frame_rate", &variable_rate);
     report.detail("proxies_linked", linked);
     let unlinked: Vec<_> = unlinked
@@ -185,6 +199,19 @@ pub fn run(project: &Project, folder: &Path, options: &Options) -> Result<Report
     report.detail("proxies_unlinked", unlinked);
     report.detail("ignored", &still_there.ignored);
     Ok(report)
+}
+
+fn variable_frame_rate(store: &Store, current: &[Location], root: &Path) -> Result<Vec<String>> {
+    let probes = annotations::latest(store, Kind::Probe)?;
+    let varies = |id: &str| {
+        let probe = probes.get(id);
+        probe.is_some_and(|p| p["video"]["variable_frame_rate"] == true)
+    };
+    Ok(current
+        .iter()
+        .filter(|l| Path::new(&l.path).starts_with(root) && varies(&l.file_id))
+        .map(|l| l.path.clone())
+        .collect())
 }
 
 fn path_text(path: &Path) -> &str {
@@ -244,7 +271,6 @@ struct Saver<'a> {
     redo: bool,
     added: Vec<At>,
     removed: Vec<At>,
-    variable_rate: Vec<String>,
 }
 
 impl Saver<'_> {
@@ -306,13 +332,7 @@ impl Saver<'_> {
         }
         match facts {
             Some(Err(error)) => fail(Some(&file.id), &error),
-            Some(Ok(facts)) => {
-                report.done += 1;
-                if facts.probe.video.is_some_and(|v| v.variable_frame_rate) {
-                    self.variable_rate.push(path);
-                }
-            }
-            None => report.done += 1,
+            Some(Ok(_)) | None => report.done += 1,
         }
         Ok(())
     }

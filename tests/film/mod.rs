@@ -89,6 +89,13 @@ impl Film {
         path
     }
 
+    /// A clip whose frames are not evenly spaced.
+    pub fn uneven_clip(&self, name: &str) {
+        let picture = "testsrc=size=64x36:rate=24:duration=2,select='lt(n,24)+not(mod(n,3))'";
+        let input = ["-f", "lavfi", "-i", picture, "-fps_mode", "vfr"];
+        ffmpeg(&input, &[], &self.path(name));
+    }
+
     pub fn clip(&self, name: &str, frames: u32, timecode: &str, date: &str) -> PathBuf {
         let path = self.path(name);
         let (picture, frames) = ("testsrc=size=64x36:rate=24", frames.to_string());
@@ -137,9 +144,4 @@ pub fn text(path: &Path) -> &str {
 
 pub fn count(report: &Value, field: &str) -> usize {
     report[field].as_array().unwrap().len()
-}
-
-pub fn problems(report: &Value) -> Vec<&str> {
-    let found = report["problems"].as_array().unwrap().iter();
-    found.map(|p| p["problem"].as_str().unwrap()).collect()
 }

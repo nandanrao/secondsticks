@@ -2,7 +2,6 @@ mod processes;
 mod utils;
 
 use crate::processes::annotate::command::{self as annotate, Request};
-use crate::processes::check::command as check;
 use crate::processes::days::command as days;
 use crate::processes::export::{command as export, emit};
 use crate::processes::init::command as init;
@@ -51,12 +50,6 @@ enum Cmd {
         /// Show the result, and save nothing.
         #[arg(long)]
         dry_run: bool,
-    },
-
-    /// List problems, most serious first. Free, and saves nothing.
-    Check {
-        /// A folder or one file. Without it, the whole film.
-        path: Option<String>,
     },
 
     /// Print everything known about one file.
@@ -180,7 +173,6 @@ fn run(cmd: Cmd) -> Result<Option<Report>> {
             redo,
         } => scan::run(&project()?, &folder, &scan::Options { dry_run, redo })?,
         Cmd::Days { dry_run } => days::run(&project()?, dry_run)?,
-        Cmd::Check { path } => check::run(&project()?, path.as_deref())?,
         Cmd::Show { file, kind, all } => show::run(&project()?, &file, kind.as_deref(), all)?,
         Cmd::Annotate {
             file,

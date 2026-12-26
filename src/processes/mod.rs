@@ -5,7 +5,6 @@
 
 pub mod annotate;
 pub mod catalog;
-pub mod check;
 pub mod days;
 pub mod export;
 pub mod init;

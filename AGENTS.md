@@ -80,7 +80,7 @@ src/
     ├── locations/        # where every file is and was: moved, copied, missing (§3.3)
     ├── proxies/          # linking proxies, and proxies standing in for originals (§5.4, §6.4)
     ├── catalog/          # each file with its current answers; finding the file a person means
-    ├── scan/  days/  check/  show/  annotate/  init/  undo/    # the commands (§5)
+    ├── scan/  days/  show/  annotate/  init/  undo/    # the commands (§5)
     └── export/           # the older Premiere export, until it is redesigned (§11)
 tests/
 ├── commands.rs           # runs every process's end_to_end.rs, and tests that cover several

@@ -1,4 +1,4 @@
-use crate::film::{count, problems, text, Film};
+use crate::film::{count, text, Film};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 
@@ -37,13 +37,20 @@ fn annotations_follow_a_file_through_renaming_moving_deleting_and_returning() {
     let aside = film.project.with_file_name("aside.wav");
     fs::rename(&renamed, &aside).unwrap();
     assert_eq!(count(&film.scan(), "missing"), 1);
-    assert!(problems(&film.ok(&["check"])).contains(&"missing"));
+    let again = film.scan();
+    assert_eq!(
+        (count(&again, "missing"), count(&again, "newly_missing")),
+        (1, 0)
+    );
     assert_eq!(is_still_labelled("renamed.wav"), 0);
 
     fs::rename(&aside, &a).unwrap();
-    assert_eq!(count(&film.scan(), "returned"), 1);
+    let report = film.scan();
+    assert_eq!(
+        (count(&report, "returned"), count(&report, "missing")),
+        (1, 0)
+    );
     assert_eq!(is_still_labelled("a.wav"), 1);
-    assert!(!problems(&film.ok(&["check"])).contains(&"missing"));
 }
 
 #[test]
