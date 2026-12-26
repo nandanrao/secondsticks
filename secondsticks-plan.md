@@ -187,7 +187,7 @@ One SQLite database per **film**, covering every shoot day, card and drive. It l
 project folder, not on a footage drive.
 
 ```
-BAD_FEMINIST/                ← project folder
+EXAMPLE_FILM/                ← project folder
 ├── secondsticks.db          ← everything known; back this up
 ├── secondsticks.yaml        ← settings
 ├── proxies/                 ← can be rebuilt
@@ -426,9 +426,9 @@ Other commands find the project in the current folder or a parent, and fail clea
 
 ```yaml
 film:
-  name: Bad Feminist
+  name: Example Film
   languages: [en, es]
-  vocabulary: [Lupe, Joe]        # names and terms, helps transcription
+  vocabulary: [Ana, Sam]          # names and terms, helps transcription
   scenes: scenes.txt             # optional: valid scenes, one per line
 
 folders:                         # how offloads are laid out (§5.3)
@@ -599,8 +599,8 @@ Makes a small editing copy of every camera original that has none. Free. For Pre
 so two cards that both hold `C0001.MP4` do not collide. An existing file is never overwritten.
 
 ```
-/Volumes/Bad Feminist 4/MEDIA IN/01_VIDEO/DAY 21/VIDEO/A028/CLIP/A028C001_260928JN.MP4
-proxies/Bad Feminist 4/MEDIA IN/01_VIDEO/DAY 21/VIDEO/A028/CLIP/A028C001_260928JN_Proxy.mov
+/Volumes/FOOTAGE 1/MEDIA IN/01_VIDEO/DAY 21/VIDEO/A028/CLIP/A028C001_260928JN.MP4
+proxies/FOOTAGE 1/MEDIA IN/01_VIDEO/DAY 21/VIDEO/A028/CLIP/A028C001_260928JN_Proxy.mov
 ```
 
 **What it does:** encodes to a temporary file, checks frame count, frame rate, timecode and audio against the
@@ -778,7 +778,7 @@ By picture, source `picture:gemini/gemini-helium`:
 ```json
 {
   "scene": "69A", "take": 1, "roll": "A028",
-  "text": "BAD FEMINIST / ROLL A028 / SCENE 69A / TAKE 1",
+  "text": "EXAMPLE FILM / ROLL A028 / SCENE 69A / TAKE 1",
   "closes_s": 9.4167,
   "upside_down": false,
   "finds": [812, 813],
@@ -909,12 +909,12 @@ Prints everything known about one file. Free, saves nothing.
 | **Prints** | where it is, its day and device, proxies, and the current answer of each kind |
 | **Fails if** | nothing matches, or a shortened ID matches several files |
 
-`--all` adds older answers. *Partly real, shortened:*
+`--all` adds older answers. *Shortened:*
 
 ```json
 {
   "file": "b3f1…",
-  "locations": ["/Volumes/Bad Feminist 4/MEDIA IN/01_VIDEO/DAY 21/VIDEO/A028/CLIP/A028C001_260928JN.MP4"],
+  "locations": ["/Volumes/FOOTAGE 1/MEDIA IN/01_VIDEO/DAY 21/VIDEO/A028/CLIP/A028C001_260928JN.MP4"],
   "day": "21", "device": "Camera A",
   "proxies": ["90cd…"],
   "annotations": {
@@ -1508,7 +1508,7 @@ touching the originals.
 ### 11.3 `manifest.json`
 
 A readable export for other tools, made on demand and never edited. The current shape is in
-`src/core/model.rs` and will change once takes are designed.
+`src/processes/export/model.rs` and will change once takes are designed.
 
 ### 11.4 `dailies.xml` — FCP7 XML (xmeml)
 

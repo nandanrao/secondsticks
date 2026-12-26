@@ -219,14 +219,14 @@ mod tests {
     fn reads_a_sound_devices_label() {
         let mut file = zoom();
         file["format"]["tags"]["comment"] = json!(
-            "sSPEED=023.976-ND\r\nsTAKE=002\r\nsSCENE=100A\r\nsTRK3=BOOM\r\nsTRK4=LAV_LUPE\r\n"
+            "sSPEED=023.976-ND\r\nsTAKE=002\r\nsSCENE=100A\r\nsTRK3=BOOM\r\nsTRK4=LAV_ANA\r\n"
         );
         let found = scene_take(&file).unwrap();
         assert_eq!(
             (found.scene.as_deref(), found.take),
             (Some("100A"), Some(2))
         );
-        assert_eq!(found.tracks, ["BOOM", "LAV_LUPE"]);
+        assert_eq!(found.tracks, ["BOOM", "LAV_ANA"]);
     }
 
     #[test]

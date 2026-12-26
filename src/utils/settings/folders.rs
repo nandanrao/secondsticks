@@ -204,13 +204,13 @@ mod tests {
     }
 
     #[test]
-    fn matches_this_films_folders() {
-        let clip = "/Volumes/Bad Feminist 4/MEDIA IN/01_VIDEO/DAY 21/VIDEO/A028/CLIP/A028C001.MP4";
+    fn matches_a_cards_folders() {
+        let clip = "/Volumes/FOOTAGE 1/MEDIA IN/01_VIDEO/DAY 21/VIDEO/A028/CLIP/A028C001.MP4";
         assert_eq!(
             day_and_roll("01_VIDEO/DAY {day}/*/{roll}/CLIP", clip),
             Some(("21".into(), Some("A028".into())))
         );
-        let sound = "/Volumes/Bad Feminist 4/MEDIA IN/A02_AUDIO/DAY 21/LAV 1/00374.WAV";
+        let sound = "/Volumes/FOOTAGE 1/MEDIA IN/A02_AUDIO/DAY 21/LAV 1/00374.WAV";
         assert_eq!(
             day_and_roll("A02_AUDIO/DAY {day}/**", sound),
             Some(("21".into(), None))

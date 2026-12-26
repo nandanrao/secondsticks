@@ -68,7 +68,11 @@ cargo clippy --all-targets -- -D warnings
 cargo fmt --check
 ```
 
-Tests in `tests/commands.rs` run the real program on small generated media. For real footage, the scripts
+The code is one folder for each process in `src/processes`, such as `locations` and `proxies`, and what they
+share in `src/utils`. Each process keeps its own tests, and its `mod.rs` says what it does. AGENTS.md has the
+rules, which `tests/structure.rs` checks.
+
+Each process's `end_to_end.rs` runs the real program on small generated media. For real footage, the scripts
 in `scripts/` keep a test space in `~/secondsticks-dev` (plan §6):
 
 | Script | What it does |

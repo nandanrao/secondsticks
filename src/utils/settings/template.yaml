@@ -5,7 +5,7 @@ film:
   name: Untitled
   # Languages spoken in the film, as two-letter codes.
   languages: [en]
-  # Names and terms that are hard to spell. Helps transcription. Example: [Lupe, Joe]
+  # Names and terms that are hard to spell. Helps transcription. Example: [Ana, Sam]
   vocabulary: []
   # Optional: a text file of valid scenes, one per line. Example: scenes.txt
   scenes:

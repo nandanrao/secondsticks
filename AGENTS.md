@@ -63,51 +63,53 @@ committing. Run tests after every meaningful change.
 
 ## Project Structure
 
-The layout is the functional-core/imperative-shell rule made physical: `core/` must not
-depend on `io/`. Anything in `core/` takes plain values and returns plain values — no
-network, no filesystem, no process spawn, no clock, no async.
+Organised by process. Everything only one process uses, including its database code and its tests, is in
+that process's folder. What several use is in `utils/`.
 
 ```
 src/
-├── main.rs           # entry point
-├── cli/              # SHELL — one file per command (§5)
-├── core/             # PURE — no IO, no async, no ffmpeg, no network
-│   ├── annotation.rs # every kind of annotation, its shape, and which rows are current (§3.4)
-│   ├── catalog.rs    # one file by its current answers
-│   ├── facts.rs      # ffprobe output → probe and scene_take (§5.2)
-│   ├── folders.rs    # folder patterns → shoot day and device (§5.3)
-│   ├── locations.rs  # moved, copied, missing: what changed between scans (§3.3)
-│   ├── problems.rs   # what check lists (§5.9)
-│   ├── proxies.rs    # linking proxies, and proxies standing in for originals (§5.4, §6.4)
-│   ├── settings.rs   # secondsticks.yaml, checked strictly (§5.1)
-│   ├── undo.rs       # what a run saved (§5.12)
-│   ├── model.rs      # the older export's types: Device, Segment, Clip, Take, Manifest
-│   ├── transient.rs  # clap detection over &[f32] — envelope, candidate scoring (§5.13)
-│   ├── slate.rs      # grammar-constrained slate parsing, phonetic/homophone tables (§5.7)
-│   ├── segment.rs    # continuous roll → take-regions (§8)
-│   ├── clock.rs      # device clock offsets per shoot day, by voting (§5.3)
-│   ├── evidence.rs   # matching evidence between files (§9, to be redesigned)
-│   ├── align.rs      # Needleman–Wunsch monotonic DP, gaps both sides (§9.2, may not be needed)
-│   └── sync.rs       # offset computation (§9.5) + frame quantization (§11.2)
-├── io/               # SHELL — everything impure
-│   ├── walk.rs       # find media; fails if any folder cannot be read (§5.2)
-│   ├── fingerprint.rs # BLAKE3 of a whole file (§3.2)
-│   ├── ffprobe.rs    # the only source of media facts
-│   ├── project.rs    # finds the film's folder, database and settings (§5.1)
-│   ├── riff.rs       # native BWF/bext/iXML/data chunk parser (§7)
-│   ├── ffmpeg.rs     # decode, frame extract — incl. truncation check
-│   ├── store.rs      # SQLite store: all four tables (§3)
-│   └── models/       # model interface + one adapter per provider; Gemini first (§4)
-├── emit/             # xmeml, metadata.csv, xmp sidecars — pure render + thin write (§11)
-│   └── xml.rs        # hand-rolled XML writer; see its module doc for why not quick-xml
-├── fixture.rs        # TEMPORARY: fake labeler standing in for stages 1–5 so the
-│                     # emitters can be import-tested now. Delete once §9 matching lands.
-└── review/           # axum review server + embedded assets (§11.7)
-tests/commands.rs     # every command, end to end, on generated media (§6.6)
-scripts/              # dev-setup, dev-reset, dev-truth, dev-score: the test space (§6)
-documentation/        # feature-level docs (cross-component behavior)
-planning/             # implementation plans and findings (temporary)
+├── main.rs               # arguments, which command to run, exit codes
+├── utils/                # used by every process; never uses one
+│   ├── database/         # opens the database, adds rows, undoes runs (§3). Holds the schema
+│   ├── annotations/      # every kind of annotation, its shape, which rows are current (§3.4)
+│   ├── settings/         # finds the project folder; secondsticks.yaml; folder patterns (§5.1, §5.3)
+│   ├── facts.rs          # ffprobe's output → probe and scene_take (§5.2)
+│   ├── ffprobe.rs, fingerprint.rs, now.rs
+│   └── report.rs         # what every command prints (§2.2)
+└── processes/
+    ├── locations/        # where every file is and was: moved, copied, missing (§3.3)
+    ├── proxies/          # linking proxies, and proxies standing in for originals (§5.4, §6.4)
+    ├── catalog/          # each file with its current answers; finding the file a person means
+    ├── scan/  days/  check/  show/  annotate/  init/  undo/    # the commands (§5)
+    └── export/           # the older Premiere export, until it is redesigned (§11)
+tests/
+├── commands.rs           # runs every process's end_to_end.rs, and tests that cover several
+├── film/                 # the generated film those tests use (§6.6)
+└── structure.rs          # checks the rules below
+scripts/                  # dev-setup, dev-reset, dev-truth, dev-score: the test space (§6)
+documentation/            # feature-level docs (cross-component behavior)
+planning/                 # implementation plans and findings (temporary)
 ```
+
+Inside a process folder:
+
+- **`command.rs`**, **`io.rs`** and **`io/`** may touch the world: disk, database, other programs, clock.
+- **Every other file is pure**: plain values in, plain values out. It starts with a `#![deny(clippy::disallowed_…)]`
+  line, which makes clippy refuse the calls listed in `clippy.toml`.
+- **`mod.rs`** says what the process does. Read it first. If it holds code, that code is pure.
+- **`end_to_end.rs`** runs the real program. Unit tests stay at the bottom of the file they test.
+
+`tests/structure.rs` and clippy enforce these rules:
+
+- Pure files have the line, and use no IO file. This catches accidents; it cannot catch IO hidden inside
+  another crate.
+- `utils` never uses a process. A process uses only the ones listed for it in `tests/structure.rs`, all in
+  one direction.
+- Something used by one process lives there. It moves to `utils` when a second one needs it, not before.
+- SQL is in the `io.rs` of the process that owns the table. The store gives it only a read-only query and
+  `insert`, which stamps the run. Undo stays in `utils/database/runs.rs`, because it covers every table.
+- A new table goes in the `Table` list in `utils/database/mod.rs`; a test fails until it does. A new kind of
+  dependence between runs goes in `runs_depending_on`; nothing checks that.
 
 **Naming note**: the `clap` crate (CLI parsing) collides with the domain term *clap* (slate
 strike). Domain code says `transient` / `slate_clap`; `clap` unqualified always means the CLI
