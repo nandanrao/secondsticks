@@ -33,14 +33,22 @@ every answer given by hand, and only the rest can be rebuilt.
 
 ## Commands
 
-None ever changes, moves or renames a media file. All are free except `transcribe`.
+None ever changes, moves or renames a media file. In the usual order; `$` costs money and sends something to Google.
 
 | Command | What it does |
 |---|---|
 | `init` | Starts a film in an empty folder |
 | `scan <folder>` | Records every video and audio file: contents, places, details, and the recorder's own scene and take. Links existing `_Proxy` files. Run it again after files are added, renamed, moved or deleted |
 | `days` | Works out which devices ran each day and how far apart their clocks are |
-| `transcribe [path]` | Writes out the speech in every file with sound. **Costs money, and sends a small copy of the sound to Google**, which is deleted from there straight after. `--dry-run` shows the cost and sends nothing; `--model` picks another model |
+| `proxy [path]` | Makes a small editing copy of every camera original that has none, in `proxies/` or the `--to` folder |
+| `transcribe [path]` `$` | Writes out the speech in every file with sound. Sends a small copy of the sound, deleted from Google straight after |
+| `slate find [path]` `$` | Finds where every slate is, by sound and by picture (`--by` for one). Sends transcripts and small pictures |
+| `slate read [path]` `$` | Reads each slate found, and finds the moment it claps. Needs the originals or proxies connected |
+| `describe [path]` `$` | A short description of each camera clip |
+| `sync [path]` | Matches every clip with its sound files and lines them up, by comparing the sound |
+| `pair <clip> <sound>` | Your own word on that: `--offset` seconds into the clip where the sound starts, or `--not`. `sync` never changes it |
+| `takes [path]` | Every take, with its scene, number and sound, and what is in doubt and why |
+| `export [path]` | Writes `out/dailies.xml` for Premiere, `out/metadata.csv` for Resolve and `out/manifest.json`. Takes in doubt go in a `_REVIEW` bin. `--path-prefix` is where the media is on the editing computer |
 | `show <file>` | Prints everything known about one file. `--all` adds older answers; `--kind probe` shows all of ffprobe's output |
 | `annotate <file> <kind> <json>` | Saves an answer of your own. Give every field; `null` means unknown. The newest answer counts, whoever gave it. `--as human` for what a person said |
 | `undo [run]` | Lists recent runs, or takes one back. Copies the database to `backups/` first |
@@ -56,12 +64,14 @@ secondsticks annotate A028C004.MP4 slate_read \
   variable frame rates from `scan`, unknown clocks and files without one clear day from `days`. Run a command
   again to see where it stands; finished work is skipped.
 - `--json` prints the result in one shape for every command.
-- `--dry-run` shows what `scan`, `days`, `annotate` and `undo` would do.
-- `transcribe` needs `GEMINI_API_KEY`, in the environment or in a `.env` file in the project folder or one above
+- `--dry-run` shows what a command would do and, for paid ones, about what it would cost, without sending anything.
+- The paid commands take `--model`. They need `GEMINI_API_KEY`, in the environment or in a `.env` file in the project folder or one above
   it (`.env.example`). Use a paid key: on the free tier, Google may use what is sent.
 - Exit codes: 0 worked, 1 some files failed, 2 could not run.
 - `scan` stops, and marks nothing missing, if any folder cannot be read or a folder that had media is now
   empty. That is what an unplugged drive looks like.
+
+Older projects are upgraded when opened. An earlier version of the program then refuses them.
 
 `fixture` and `emit` belong to the earlier export code (`documentation/output-formats.md`).
 

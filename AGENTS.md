@@ -6,7 +6,7 @@ small commands that share one database per film, run by an agent with a person c
 a good catalog: every file labelled, grouped into takes, synced and checked against the script. A separate Premiere plugin will read an export of it (plan §11).
 
 **Read `secondsticks-plan.md` before any work — it is the spec.** Section numbers below refer to it.
-Part 1 (§1–7) is the current design, and §5 has the interface of every command. Part 2 (§8–11) is
+Part 1 (§1–7) is the current design, and §5 has the interface of every command, all built. Part 2 (§8–11) is
 later work that has not been redesigned: do not build from it without checking first.
 
 ## Hard Constraints
@@ -21,7 +21,7 @@ achieves.
 - **Generated output stays out of the media folders.** Media stays pristine; generated files can
   be deleted and rebuilt. The store cannot: it holds human decisions (plan §3).
 - **The store is append-only.** One SQLite database per film. `files`, `locations`,
-  `annotations` and `day_devices` only ever gain rows, except when undoing a run (plan §3.6).
+  `annotations`, `day_devices` and `pairs` only ever gain rows, except when undoing a run (plan §3.6).
 - **Fully idempotent.** Re-runs skip completed work, and write no rows when nothing changed.
 - **The fingerprint is the identity.** A file's ID is the BLAKE3 hash of its contents. Filenames
   can change and can repeat across cards; use them only where an NLE requires it.
@@ -38,7 +38,7 @@ achieves.
 - **Build/test**: `cargo`; `clippy` for lint, `rustfmt` for format
 - **Async/parallel**: `tokio` (API calls), `rayon` (ffmpeg + DSP)
 - **CLI**: `clap` v4 derive · **XML**: `quick-xml` · **Errors**: `thiserror` + `anyhow`
-- **DSP**: `biquad`; `rustfft` only if measurement demands it (§5.13)
+- **DSP**: `biquad` for the clap detector (§5.13); `realfft` for matching sound (§5.14)
 - **Review server**: `axum` + `rust-embed` · **Fuzzy match**: `strsim`
 - **External**: `ffmpeg` / `ffprobe` ≥ 6.0 — verify version at startup and fail loudly on
   older builds (flag semantics changed, `-vsync` → `-fps_mode`)
@@ -74,14 +74,17 @@ src/
 │   ├── annotations/      # every kind of annotation, its shape, which rows are current (§3.4)
 │   ├── settings/         # finds the project folder; secondsticks.yaml; folder patterns (§5.1, §5.3)
 │   ├── facts.rs          # ffprobe's output → probe and scene_take (§5.2)
-│   ├── ffprobe.rs, fingerprint.rs, now.rs
+│   ├── models/           # asking Gemini: prices, retries, the shape of an answer (§4)
+│   ├── pictures/         # frames and contact sheets (§5.13)
+│   ├── ffprobe.rs, fingerprint.rs, now.rs, sound.rs
 │   └── report.rs         # what every command prints (§2.2)
 └── processes/
     ├── locations/        # where every file is and was: moved, copied, missing (§3.3)
     ├── proxies/          # linking proxies, and proxies standing in for originals (§5.4, §6.4)
     ├── catalog/          # each file with its current answers; finding the file a person means
-    ├── scan/  days/  transcribe/  show/  annotate/  init/  undo/  # the commands (§5)
-    └── export/           # the older Premiere export, until it is redesigned (§11)
+    ├── scan/  days/  proxy/  transcribe/  slate_find/  slate_read/  describe/  # the commands (§5)
+    ├── sync/  pair/  takes/  show/  annotate/  init/  undo/                    # more of them
+    └── export/           # takes → files for Premiere and Resolve (§5.17, §11)
 tests/
 ├── commands.rs           # runs every process's end_to_end.rs, and tests that cover several
 ├── film/                 # the generated film those tests use (§6.6)
@@ -119,8 +122,8 @@ crate.
 
 The plan settled these deliberately; re-deriving them wastes a session:
 
-- **Sync comes from the clap first.** Matching the sound itself is a planned later addition for takes
-  with no usable clap (plan §9.5).
+- **Sync comes from matching the sound itself.** Claps, slates and clocks check it and fill the gaps
+  (plan §5.14). Changed on 26 December 2026, after it lined up 519 of 551 known pairs.
 - **Transcribe whole files, every device, including camera scratch.** No head-only
   optimization — cost is a few dollars per 100 takes, and full transcripts are what §9.1 word-timing
   matching runs on.

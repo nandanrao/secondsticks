@@ -109,7 +109,9 @@ pub fn run(project: &Project, options: &Options) -> Result<Report> {
     }
     drop(store);
 
-    let estimate: f64 = searches.iter().map(|s| cost(s, read, look)).sum();
+    let estimate = searches
+        .iter()
+        .fold(0.0, |sum, s| sum + cost(s, read, look));
     report.detail("estimate_usd", estimate);
     let what = format!("{} searches, about ${estimate:.2}", searches.len());
     if options.dry_run {

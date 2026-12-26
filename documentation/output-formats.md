@@ -1,8 +1,7 @@
 # Output formats — live import testing
 
-Status: **format probe**. Stages 1–5 do not exist yet. `secondsticks fixture` stands in
-for them by inventing labels, so the emitters can be exercised against a real NLE before
-any of the hard work is built.
+Status: `secondsticks export` writes these files from the real catalog (plan §5.17). The XML has not yet been imported
+into Premiere. The older `fixture` and `emit` commands below invent labels, to try the format on any folder.
 
 ## The workflow being tested
 

@@ -124,7 +124,7 @@ pub fn run(project: &Project, options: &Options) -> Result<Report> {
             Way::Sound => t.words.as_ref().map_or(0.0, |_| read.cost(SPOKEN)),
             Way::Picture => look.cost(SEEN),
         })
-        .sum();
+        .fold(0.0, |sum: f64, cost: f64| sum + cost);
     report.detail("estimate_usd", estimate);
     let what = format!("{} readings, about ${estimate:.2}", todo.len());
     if options.dry_run {
