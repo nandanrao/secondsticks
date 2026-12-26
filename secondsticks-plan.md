@@ -12,7 +12,8 @@ checks the result. A separate Premiere plugin will later bring the catalog into 
 - **Part 1 (§1–7)** is the current design: finding files, cataloging them, proxies, and finding and
   reading slates. §5 has the interface of every command.
 - **Part 2 (§8–11)** is later work, not yet redesigned.
-- Nothing in Part 1 is built yet, except an early `scan` that saves nothing and the export code (§11).
+- Built so far: `init`, `scan`, `days`, `show`, `annotate`, `undo`, and the parts of `check` that go with them
+  (see `README.md`), plus the older export code (§11).
 
 ---
 
@@ -309,9 +310,13 @@ CREATE VIEW proxies AS
 SELECT value ->> 'original' AS original_id,
        file_id              AS proxy_id,
        value ->> 'preset'   AS preset
-FROM annotations
-WHERE kind = 'proxy_of';
+FROM annotations AS a
+WHERE kind = 'proxy_of'
+  AND id = (SELECT max(id) FROM annotations
+            WHERE file_id = a.file_id AND kind = 'proxy_of');
 ```
+
+Only the latest link counts, so correcting one does not leave a proxy with two originals.
 
 `current_locations` can return several rows per file, one per copy. `proxies` leaves paths out so
 that each proxy appears once.
@@ -452,7 +457,7 @@ Finds the video and audio in a folder, and records what each file is and where i
 | **Takes** | `scan <folder>` |
 | **Saves** | `files`, `locations`; annotations `probe`, `scene_take`, and `proxy_of` for existing proxies |
 | **Skips** | a file already known at that path with the same size |
-| **Fails if** | the folder, or any folder inside it, cannot be read. Otherwise its files would look missing |
+| **Fails if** | the folder, or any folder inside it, cannot be read, or it had media before and now has none, as when a drive is unplugged. Otherwise its files would look missing |
 
 **What it does**
 
@@ -464,7 +469,11 @@ Finds the video and audio in a folder, and records what each file is and where i
 5. Links existing proxies (§5.4).
 6. Reports what is new, moved, copied, missing, unreadable or variable frame rate.
 
-Each file is saved as it finishes, so an interrupted scan carries on where it stopped.
+Each file is saved as it finishes, so an interrupted scan carries on where it stopped. Missing files are marked last, after
+looking at the folder a second time.
+
+A file that can be read but not probed is still recorded, without a `probe`, so that `check` can list it and the next scan
+tries again. `--redo` reads and probes everything again.
 
 **`probe`** — one per file. A few fields everything else relies on, plus all of ffprobe's output.
 *Real:*
@@ -519,12 +528,15 @@ sound or models. What it is used for is not settled; it should help matching lat
 
 1. **Day:** match the pattern against the end of each file's current path. The folder decides, whatever
    date the file carries: this camera's clock is four hours ahead, so one shoot day covers two dates.
-2. **Device:** the recorder model in the file, otherwise the folder name (`LAV 1`). Files carry no serial
-   number. Rolls are all one camera, unless a second roll letter (A, B) shows two.
+2. **Device:** the recorder's own name in the file, otherwise the folder name (`LAV 1`). Zoom files give only a model; the
+   MixPre files from round 1 include a serial number, so two of them stay apart. Rolls are all one camera, unless a
+   second roll letter (A, B) shows two. A file with no picture is never a camera.
 3. **Offset:** for each recorder, subtract each of its start times from every camera start time that day. The
    difference that repeats most, within 10 seconds, is the offset; take its middle value.
-4. **If there is no clear winner:** use the same device's nearest clear day, then a pair with matching slates.
-   Otherwise leave it unknown for a person.
+   A winner is clear with at least 5 starts agreeing and at least twice as many as the next best. Tracks saved as
+   separate files count once.
+4. **If there is no clear winner:** use the same device's nearest clear day, if at least half as many of this day's own starts
+   fit it as fit the best guess. Later, use a pair with matching slates (needs `slate read`). Otherwise leave it unknown for a person.
 
 **`day_devices`** — *real*, Day 21:
 
@@ -542,6 +554,28 @@ sound or models. What it is used for is not settled; it should help matching lat
   it is needed.
 - A file's day and device are worked out from its path when needed, not saved on the file.
 - Good to a few seconds: enough to suggest which files belong together, not to sync.
+
+`value` also says which `camera_clock` was used: `date`, or `timecode` for proxies standing in (§6.4). Timecode has no date,
+so a day that crosses midnight has two differences a day apart; the one more files share is saved. At 23.976 fps a
+timecode day lasts 86,486.4 seconds.
+
+**Result on the ten development days**, against the answer key (`dev-score`):
+
+| Day | `days` | Key | Apart (s) |
+|---|---|---|---|
+| R1 5 | unknown | takes disagree | |
+| R1 11 | −54989.2 | −54993.8 | 4.6 |
+| R2 2 | −372.6 | −380.7 | 8.1 |
+| R2 3 | −373.0 | −382.3 | 9.3 |
+| R2 6 | −379.9 | −390.6 | 10.7 |
+| R2 15 | 16718.2 | 16710.5 | 7.7 |
+| R2 17 | −69675.3 | −69683.7 | 8.4 |
+| R2 20 | 16683.7 | 16684.0 | −0.3 |
+| R2 21 | 16725.3 | 16719.3 | 6.0 |
+| R2 22 | 16727.3 | 16720.1 | 7.2 |
+
+- The gap is nearly always the same way, because sound is usually started some seconds before the camera, and start times cannot show that.
+- Round 1 day 5 has no answer to find: that camera's timecode only ran while recording. With originals, their recorded date may do.
 
 Tried on this drive's saved details: 112 of 127 Zoom files on the four busy days started within 10
 seconds of a camera clip, against at most 6 a day for the next-best offset. The pairs were not
@@ -941,7 +975,8 @@ $ secondsticks undo
 2026-12-26T17:50:02.904Z   scan           27 files, 27 locations, 27 probe, 8 scene_take
 ```
 
-- It copies the database file first.
+- It copies the database file to `backups/` first.
+- A later `days` run counts as depending on any scan before it, since offsets come from every file's place and clock.
 - It only changes the database. Proxies, frames and other files stay where they are, and the next `scan` links those proxies again.
 
 ### 5.13 Inside the commands
@@ -1086,7 +1121,7 @@ analysis only if it confuses claps with other sharp sounds.
 ## 6. Development Space and Testing
 
 A local copy of part of one real film, *Bad Feminist*, with its Premiere projects. Development never touches the
-drives and works with them unplugged. **Not created yet.**
+drives and works with them unplugged. Created on 26 December 2026.
 
 It has two halves, because the two kinds of work need different footage:
 
@@ -1165,25 +1200,29 @@ in the file. The offset (§9.5) is the sound file's start on the timeline minus 
 | `00453_Lav2-41.WAV` | 7.042 | −0.125 |
 | `00412_Lav1-57VO.WAV` | 6.958 | −0.208 |
 
+**The key is not always right.** The user says a few days were synced poorly in Premiere, and will find out which. Until then, a
+disagreement with the key is a question, not a mistake by the tool. The weakest days by the check below, none of them
+among the ten copied, are round 1 days 10 and 13 (no take confirmed by sound), round 2 day 10 (2 of 14) and round 2 day 7 (13 of 24).
+
 **How far to trust it.** Each pair was compared by matching the sound itself:
 
 | Result | Takes |
 |---|---|
-| every sound file confirmed | 718 |
-| some confirmed | 32 |
-| only the clocks agree | 42 |
-| not confirmed | 19 |
-| probably wrong | 5: `130_3`, `17B_4`, `46_3`, `142B_1`, `62A_1` |
+| every sound file confirmed | 717 |
+| some confirmed | 36 |
+| only the clocks agree | 44 |
+| not confirmed | 15 |
+| probably wrong | 4: `130_3`, `17B_4`, `46_3`, `142B_1` |
 
 - **It is only good to about 2 frames.** Editors sync to whole frames; half of the confirmed ones are within 17 ms and 99% within 84 ms.
   So a result within 2 frames counts as right, and the key cannot show whether we do better than that.
-- Use confirmed takes for scoring. A person should look at the 5 doubtful ones; they are also a good test of whether we notice bad sync.
+- Use confirmed takes for scoring. A person should look at the 4 doubtful ones, and at `62A_1`, which the first survey also doubted; they are also a good test of whether we notice bad sync.
 - **Scene and take come from the sequence names, not from recorder tags,** which match them in only 588 of 792 takes.
   They have not been compared with the slates themselves.
 - Nine names in round 2 appear twice, so a take is identified by its day as well.
 
-A first extraction exists and gave these numbers. `dev-truth` will redo it as a script in the repo and save the result in
-`truth/`, never in the repo.
+These numbers are from `dev-truth`, which saves the key in `truth/`, never in the repo. It reads the same 816 takes, files and
+offsets as the first survey; a few verdicts differ.
 
 ### 6.4 What is scored
 
@@ -1274,7 +1313,7 @@ This needs a person at Premiere. Record the answers here.
 
 ## 7. Technical Setup
 
-- **Rust** (stable, 1.80+), one binary for Apple Silicon and Intel Macs, with a short `sticks` alias. Installed with Homebrew.
+- **Rust** (stable, 1.89+, which the SQLite and YAML libraries need), one binary for Apple Silicon and Intel Macs, with a short `sticks` alias. Installed with Homebrew.
 - **ffmpeg and ffprobe 6.0 or newer**, checked at startup.
 - **Libraries:** `rusqlite`, `blake3`, `clap`, `serde`, a maintained YAML reader (`serde_yaml` is no longer maintained), `reqwest`, `tokio`, `rayon`, `biquad`, `strsim`,
   `quick-xml`, `thiserror`, `anyhow`, `tracing`.

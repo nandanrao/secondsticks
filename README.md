@@ -1,0 +1,79 @@
+# secondsticks
+
+A catalog of everything shot on an independent fiction film: what each file is, where it is, and what is
+known about it. `secondsticks-plan.md` is the design; this page is how to run what exists so far.
+
+## Install
+
+Needs macOS, [Homebrew](https://brew.sh), Rust 1.89 or newer, and ffmpeg 6 or newer.
+
+```bash
+brew install ffmpeg rustup
+rustup toolchain install stable
+export PATH="$(brew --prefix rustup)/bin:$PATH"   # Homebrew leaves cargo off the path
+cargo install --path .                            # puts secondsticks in ~/.cargo/bin
+```
+
+## Start a film
+
+```bash
+mkdir ~/films/my-film && cd ~/films/my-film       # not on a footage drive
+secondsticks init
+```
+
+Fill in `secondsticks.yaml`; every setting has a comment. `days` needs the two folder patterns. Then:
+
+```bash
+secondsticks scan "/Volumes/FOOTAGE"
+secondsticks days
+secondsticks check
+```
+
+Run commands from the project folder or any folder inside it. **Back up `secondsticks.db`**: it holds
+every correction, and only the rest can be rebuilt.
+
+## Commands
+
+All are free, and none ever changes, moves or renames a media file.
+
+| Command | What it does |
+|---|---|
+| `init` | Starts a film in an empty folder |
+| `scan <folder>` | Records every video and audio file: contents, places, details, and the recorder's own scene and take. Links existing `_Proxy` files. Run it again after files are added, renamed, moved or deleted |
+| `days` | Works out which devices ran each day and how far apart their clocks are |
+| `check [path]` | Lists problems, most serious first |
+| `show <file>` | Prints everything known about one file. `--all` adds older answers; `--kind probe` shows all of ffprobe's output |
+| `annotate <file> <kind> <json>` | Saves a correction. Fields left out keep their value. `--as human` for what a person said |
+| `undo [run]` | Lists recent runs, or takes one back. Copies the database to `backups/` first |
+
+`<file>` is a path (now or earlier), the end of one, or the first characters of a file ID.
+
+```bash
+secondsticks annotate A028C004.MP4 slate_read '{"scene": "69A", "take": 4}' --start 5 --end 10 --as human
+```
+
+- `--json` prints the result in one shape for every command.
+- `--dry-run` shows what `scan`, `days`, `annotate` and `undo` would do.
+- Exit codes: 0 worked, 1 some files failed, 2 could not run.
+- `scan` stops, and marks nothing missing, if any folder cannot be read or a folder that had media is now
+  empty. That is what an unplugged drive looks like.
+
+`fixture` and `emit` belong to the earlier export code (`documentation/output-formats.md`).
+
+## Developing
+
+```bash
+cargo test                                  # needs ffmpeg
+cargo clippy --all-targets -- -D warnings
+cargo fmt --check
+```
+
+Tests in `tests/commands.rs` run the real program on small generated media. For real footage, the scripts
+in `scripts/` keep a test space in `~/secondsticks-dev` (plan §6):
+
+| Script | What it does |
+|---|---|
+| `dev-setup` | Copies ten shoot days and a few originals off the drives and checks every copy. Only reads from them |
+| `dev-reset` | Throws away `run/` and rebuilds it from the checked copies |
+| `dev-truth` | Reads the hand-made syncs from the Premiere projects and checks them by matching the sound. `--ten-days` works without the drives |
+| `dev-score` | Compares a film's database with that answer key |

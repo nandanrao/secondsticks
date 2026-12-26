@@ -34,7 +34,7 @@ achieves.
 
 ## Tech Stack
 
-- **Language**: Rust (stable, 1.80+) — single static binary, universal macOS via `lipo`
+- **Language**: Rust (stable, 1.89+) — single static binary, universal macOS via `lipo`
 - **Build/test**: `cargo`; `clippy` for lint, `rustfmt` for format
 - **Async/parallel**: `tokio` (API calls), `rayon` (ffmpeg + DSP)
 - **CLI**: `clap` v4 derive · **XML**: `quick-xml` · **Errors**: `thiserror` + `anyhow`
@@ -51,10 +51,10 @@ system OpenBLAS, breaks static linking and cross-compilation).
 
 ```bash
 cargo build --release          # build
-cargo run -- scan <folder>     # catalog a folder; no API calls, no cost
+cargo run -- scan <folder>     # catalog a folder; run inside a film project (README)
 cargo test                     # run tests
 cargo test <name>              # single test
-cargo clippy -- -D warnings    # lint
+cargo clippy --all-targets -- -D warnings    # lint
 cargo fmt                      # format
 ```
 
@@ -72,7 +72,16 @@ src/
 ├── main.rs           # entry point
 ├── cli/              # SHELL — one file per command (§5)
 ├── core/             # PURE — no IO, no async, no ffmpeg, no network
-│   ├── model.rs      # domain types: Device, Segment, Clip, Take, Manifest
+│   ├── annotation.rs # every kind of annotation, its shape, and which rows are current (§3.4)
+│   ├── catalog.rs    # one file by its current answers
+│   ├── facts.rs      # ffprobe output → probe and scene_take (§5.2)
+│   ├── folders.rs    # folder patterns → shoot day and device (§5.3)
+│   ├── locations.rs  # moved, copied, missing: what changed between scans (§3.3)
+│   ├── problems.rs   # what check lists (§5.9)
+│   ├── proxies.rs    # linking proxies, and proxies standing in for originals (§5.4, §6.4)
+│   ├── settings.rs   # secondsticks.yaml, checked strictly (§5.1)
+│   ├── undo.rs       # what a run saved (§5.12)
+│   ├── model.rs      # the older export's types: Device, Segment, Clip, Take, Manifest
 │   ├── transient.rs  # clap detection over &[f32] — envelope, candidate scoring (§5.13)
 │   ├── slate.rs      # grammar-constrained slate parsing, phonetic/homophone tables (§5.7)
 │   ├── segment.rs    # continuous roll → take-regions (§8)
@@ -81,9 +90,12 @@ src/
 │   ├── align.rs      # Needleman–Wunsch monotonic DP, gaps both sides (§9.2, may not be needed)
 │   └── sync.rs       # offset computation (§9.5) + frame quantization (§11.2)
 ├── io/               # SHELL — everything impure
-│   ├── inventory.rs  # walk + classify (§5.2)
+│   ├── walk.rs       # find media; fails if any folder cannot be read (§5.2)
+│   ├── fingerprint.rs # BLAKE3 of a whole file (§3.2)
+│   ├── ffprobe.rs    # the only source of media facts
+│   ├── project.rs    # finds the film's folder, database and settings (§5.1)
 │   ├── riff.rs       # native BWF/bext/iXML/data chunk parser (§7)
-│   ├── ffmpeg.rs     # probe, decode, frame extract — incl. truncation check
+│   ├── ffmpeg.rs     # decode, frame extract — incl. truncation check
 │   ├── store.rs      # SQLite store: all four tables (§3)
 │   └── models/       # model interface + one adapter per provider; Gemini first (§4)
 ├── emit/             # xmeml, metadata.csv, xmp sidecars — pure render + thin write (§11)
@@ -91,7 +103,8 @@ src/
 ├── fixture.rs        # TEMPORARY: fake labeler standing in for stages 1–5 so the
 │                     # emitters can be import-tested now. Delete once §9 matching lands.
 └── review/           # axum review server + embedded assets (§11.7)
-tests/fixtures/       # synthetic + golden-manifest regression fixtures (§6.6)
+tests/commands.rs     # every command, end to end, on generated media (§6.6)
+scripts/              # dev-setup, dev-reset, dev-truth, dev-score: the test space (§6)
 documentation/        # feature-level docs (cross-component behavior)
 planning/             # implementation plans and findings (temporary)
 ```
