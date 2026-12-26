@@ -1,13 +1,16 @@
-mod cli;
-mod core;
-mod emit;
-mod fixture;
-mod io;
+mod processes;
+mod utils;
 
-use crate::cli::annotate::Correction;
-use crate::cli::report::{Failure, Report};
-use crate::cli::{annotate, check, days, export, init, scan, show, undo};
-use crate::io::project::Project;
+use crate::processes::annotate::command::{self as annotate, Correction};
+use crate::processes::check::command as check;
+use crate::processes::days::command as days;
+use crate::processes::export::{command as export, emit};
+use crate::processes::init::command as init;
+use crate::processes::scan::command as scan;
+use crate::processes::show::command as show;
+use crate::processes::undo::command as undo;
+use crate::utils::report::{Failure, Report};
+use crate::utils::settings::project::Project;
 use anyhow::Result;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use std::path::{Path, PathBuf};
