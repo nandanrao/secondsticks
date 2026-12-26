@@ -2,8 +2,12 @@
 //!
 //! SQLite does not check JSON, so everything stored or read passes through [`Kind::check`].
 
-use serde::{de::DeserializeOwned, Deserialize, Serialize};
+pub mod io;
+pub mod shapes;
+
+use serde::de::DeserializeOwned;
 use serde_json::Value;
+use shapes::{Description, Probe, ProxyOf, SceneTake, SlateFound, SlateRead, Transcript};
 use std::fmt;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -86,166 +90,6 @@ pub enum ShapeError {
     WrongShape { kind: Kind, reason: String },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum MediaType {
-    Video,
-    Audio,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Probe {
-    #[serde(rename = "type")]
-    pub media_type: MediaType,
-    pub duration_s: f64,
-    /// The device's own clock, with no time zone.
-    pub recorded_at: Option<String>,
-    pub device: Option<String>,
-    pub video: Option<VideoFacts>,
-    pub audio: Vec<AudioFacts>,
-    pub ffprobe: Value,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct VideoFacts {
-    pub width: u32,
-    pub height: u32,
-    pub fps: String,
-    pub frames: Option<u64>,
-    pub variable_frame_rate: bool,
-    pub timecode: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct AudioFacts {
-    pub sample_rate: u32,
-    pub channels: u32,
-    pub codec: String,
-}
-
-/// What the recorder wrote. Evidence, not truth.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SceneTake {
-    pub scene: Option<String>,
-    pub take: Option<u32>,
-    #[serde(default)]
-    pub tracks: Vec<String>,
-}
-
-/// Saved on the proxy. `preset` is null for proxies this tool did not make.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ProxyOf {
-    pub original: String,
-    pub preset: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Transcript {
-    text: String,
-    segments: Vec<Phrase>,
-    words: Option<Vec<Word>>,
-    prompt_version: u32,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Phrase {
-    start: f64,
-    end: f64,
-    speaker: Option<String>,
-    text: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Word {
-    start: f64,
-    end: f64,
-    text: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SlateFound {
-    none: Option<bool>,
-    words: Option<String>,
-    frames: Option<Vec<u64>>,
-}
-
-impl SlateFound {
-    fn check(&self) -> Result<(), ShapeError> {
-        match (self.none, &self.words, &self.frames) {
-            (Some(true), None, None) | (None, Some(_), None) | (None, None, Some(_)) => Ok(()),
-            _ => Err(ShapeError::WrongShape {
-                kind: Kind::SlateFound,
-                reason: r#"expected {"none": true}, {"words": "…"} or {"frames": […]}"#.into(),
-            }),
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SlateRead {
-    scene: Option<String>,
-    take: Option<u32>,
-    roll: Option<String>,
-    text: Option<String>,
-    closes_s: Option<f64>,
-    claps: Option<Vec<Clap>>,
-    upside_down: Option<bool>,
-    #[serde(default)]
-    finds: Vec<i64>,
-    confidence: Option<f64>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Clap {
-    at_s: f64,
-    score: f64,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Description {
-    setting: Setting,
-    time_of_day: TimeOfDay,
-    shot_size: ShotSize,
-    angle: Angle,
-    framing: Framing,
-    location: String,
-    people: Vec<Person>,
-    summary: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Person {
-    looks: String,
-}
-
-macro_rules! choices {
-    ($name:ident: $($variant:ident = $text:literal),+) => {
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-        enum $name { $(#[serde(rename = $text)] $variant),+ }
-    };
-}
-
-choices!(Setting: Interior = "interior", Exterior = "exterior", Both = "both", Unclear = "unclear");
-choices!(TimeOfDay: Day = "day", Night = "night", DawnOrDusk = "dawn or dusk", Unclear = "unclear");
-choices!(ShotSize: Wide = "wide", Full = "full", Medium = "medium", Close = "close",
-    Insert = "insert", Varies = "varies", Unclear = "unclear");
-choices!(Angle: EyeLevel = "eye level", High = "high", Low = "low", Overhead = "overhead",
-    Varies = "varies", Unclear = "unclear");
-choices!(Framing: Steady = "steady", Changes = "changes", Unclear = "unclear");
-
 /// One stored annotation.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Annotation {
@@ -264,7 +108,7 @@ impl Annotation {
     }
 
     /// `sound` or `picture` for slates read by a model.
-    fn way(&self) -> &str {
+    pub fn way(&self) -> &str {
         self.source.split(':').next().unwrap_or_default()
     }
 
@@ -308,30 +152,6 @@ pub fn current<'a>(rows: &[&'a Annotation]) -> Vec<&'a Annotation> {
         answer.push(correction);
     }
     answer
-}
-
-/// A correction laid over what it corrects: fields left out keep their value.
-pub fn merge(corrected: &[&Annotation], given: &Value) -> Value {
-    let Value::Object(given) = given else {
-        return given.clone();
-    };
-    let mut merged = serde_json::Map::new();
-    let mut lay_over = |value: &Value| {
-        for (field, v) in value.as_object().into_iter().flatten() {
-            if !v.is_null() || !merged.contains_key(field) {
-                merged.insert(field.clone(), v.clone());
-            }
-        }
-    };
-    // The clap time from the sound is finer than a frame, so sound goes over picture.
-    for row in corrected.iter().filter(|r| r.way() != "sound") {
-        lay_over(&row.value);
-    }
-    for row in corrected.iter().filter(|r| r.way() == "sound") {
-        lay_over(&row.value);
-    }
-    merged.extend(given.clone());
-    Value::Object(merged)
 }
 
 #[cfg(test)]
@@ -417,32 +237,5 @@ mod tests {
         assert_eq!(ids(&rows), vec![3, 4]);
         rows.push(row(5, "c", "sound:m", Some((5.0, 8.0)), json!({})));
         assert_eq!(ids(&rows), vec![2, 5]);
-    }
-
-    #[test]
-    fn a_correction_keeps_the_fields_it_leaves_out() {
-        let sound = row(
-            1,
-            "a",
-            "sound:m",
-            None,
-            json!({"take": 1, "closes_s": 9.4127, "roll": null}),
-        );
-        let picture = row(
-            2,
-            "a",
-            "picture:m",
-            None,
-            json!({"take": 7, "closes_s": 9.4167, "roll": "A028"}),
-        );
-        let merged = merge(&[&sound, &picture], &json!({"take": 4}));
-        assert_eq!(
-            merged,
-            json!({"take": 4, "closes_s": 9.4127, "roll": "A028"})
-        );
-        assert_eq!(
-            merge(&[&sound], &json!({"closes_s": null}))["closes_s"],
-            Value::Null
-        );
     }
 }

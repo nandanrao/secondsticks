@@ -1,8 +1,9 @@
 //! `check`: list problems (plan §5.9).
 
+use super::problems::{find, KnownDevice, Problem};
 use crate::processes::catalog::file::CatalogFile;
 use crate::processes::catalog::io as catalog;
-use crate::processes::check::problems::{find, KnownDevice, Problem};
+use crate::processes::days;
 use crate::utils::database::Store;
 use crate::utils::report::Report;
 use crate::utils::settings::folders::Place;
@@ -17,8 +18,7 @@ pub fn run(project: &Project, path: Option<&str>) -> Result<Report> {
         Some(path) => choose(&store, &files, path)?,
         None => files.iter().collect(),
     };
-    let devices: Vec<KnownDevice> = store
-        .day_devices()?
+    let devices: Vec<KnownDevice> = days::io::latest(&store)?
         .into_iter()
         .map(|d| KnownDevice {
             has_offset: d.offset_s.is_some(),

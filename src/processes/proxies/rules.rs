@@ -1,6 +1,8 @@
-//! Recognising proxies that already exist (plan §5.4), and what stands in for an original (§6.4).
+//! Which file is a proxy of which, and what each file counts as.
 
-use crate::utils::annotations::{Probe, VideoFacts};
+use crate::processes::locations::{Location, LocationEvent};
+use crate::utils::annotations::shapes::{Probe, VideoFacts};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 /// `A028C001` from `A028C001_Proxy.mov`, lowercase. `None` if the name is not a proxy's.
 pub fn original_stem(filename: &str) -> Option<String> {
@@ -9,21 +11,21 @@ pub fn original_stem(filename: &str) -> Option<String> {
 }
 
 /// The filename without its extension, lowercase.
-pub fn stem(filename: &str) -> String {
+fn stem(filename: &str) -> String {
     let name = filename.rsplit('/').next().unwrap_or_default();
     let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
     stem.to_lowercase()
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub enum Link {
+enum Link {
     To(String),
     /// Why it was left alone.
     None(&'static str),
 }
 
 /// Find the one original with the right name whose picture matches frame for frame.
-pub fn link(proxy: &Probe, same_name: &[(&str, &Probe)]) -> Link {
+fn link(proxy: &Probe, same_name: &[(&str, &Probe)]) -> Link {
     let Some(picture) = &proxy.video else {
         return Link::None("it has no picture");
     };
@@ -54,6 +56,65 @@ fn same_frames(a: &VideoFacts, b: &VideoFacts) -> bool {
     a.frames == b.frames && a.fps == b.fps && a.timecode == b.timecode
 }
 
+/// Which proxies to link, and which to leave alone.
+#[derive(Debug, Default)]
+pub struct Links {
+    /// (proxy, original)
+    pub new: Vec<(String, String)>,
+    /// (path, reason)
+    pub left_alone: Vec<(String, &'static str)>,
+}
+
+/// Match every `_Proxy` file that has no link yet with the originals known, wherever either is.
+pub fn links(
+    current: &[Location],
+    history: &[LocationEvent],
+    linked: &BTreeMap<String, String>,
+    probes: &BTreeMap<String, Probe>,
+) -> Links {
+    let originals = originals_by_name(history, linked);
+    let mut links = Links::default();
+    let mut seen = HashSet::new();
+    for place in current {
+        let Some(stem) = original_stem(&place.path) else {
+            continue;
+        };
+        if linked.contains_key(&place.file_id) || !seen.insert(&place.file_id) {
+            continue;
+        }
+        let Some(proxy) = probes.get(&place.file_id) else {
+            continue;
+        };
+        let candidates: Vec<(&str, &Probe)> = originals
+            .get(&stem)
+            .into_iter()
+            .flatten()
+            .filter_map(|id| Some((*id, probes.get(*id)?)))
+            .filter(|(_, probe)| probe.video.is_some())
+            .collect();
+        match link(proxy, &candidates) {
+            Link::To(original) => links.new.push((place.file_id.clone(), original)),
+            Link::None(why) => links.left_alone.push((place.path.clone(), why)),
+        }
+    }
+    links
+}
+
+/// Every file that is not a proxy, by each name it has ever had.
+fn originals_by_name<'a>(
+    history: &'a [LocationEvent],
+    linked: &BTreeMap<String, String>,
+) -> BTreeMap<String, BTreeSet<&'a str>> {
+    let mut originals: BTreeMap<String, BTreeSet<&str>> = BTreeMap::new();
+    for event in history.iter().filter(|e| !linked.contains_key(&e.file_id)) {
+        if original_stem(&event.path).is_none() {
+            let files = originals.entry(stem(&event.path)).or_default();
+            files.insert(&event.file_id);
+        }
+    }
+    originals
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Role {
     Original,
@@ -74,7 +135,7 @@ pub fn role(is_linked: bool, has_proxy_name: bool, proxies_as_originals: bool) -
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::utils::annotations::MediaType;
+    use crate::utils::annotations::shapes::MediaType;
     use serde_json::Value;
 
     fn clip(frames: u64, timecode: &str) -> Probe {
@@ -122,6 +183,40 @@ mod tests {
             Link::None(_)
         ));
         assert!(matches!(link(&proxy, &[]), Link::None(_)));
+    }
+
+    #[test]
+    fn an_original_is_found_by_a_name_it_once_had() {
+        let place = |file: &str, path: &str| Location {
+            file_id: file.into(),
+            path: path.into(),
+        };
+        let event = |file: &str, path: &str| LocationEvent {
+            file_id: file.into(),
+            path: path.into(),
+            missing: false,
+            recorded_at: String::new(),
+        };
+        let current = [
+            place("o", "/renamed.mp4"),
+            place("p", "/A1_Proxy.mov"),
+            place("q", "/B1_Proxy.mov"),
+        ];
+        let history = [
+            event("o", "/A1.mp4"),
+            event("o", "/renamed.mp4"),
+            event("p", "/A1_Proxy.mov"),
+            event("q", "/B1_Proxy.mov"),
+        ];
+        let probes = ["o", "p", "q"]
+            .map(|id| (id.to_string(), clip(10, "01:00:00:00")))
+            .into();
+        let found = links(&current, &history, &BTreeMap::new(), &probes);
+        assert_eq!(found.new, [("p".to_string(), "o".to_string())]);
+        assert_eq!(found.left_alone.len(), 1);
+
+        let linked = found.new.into_iter().collect();
+        assert!(links(&current, &history, &linked, &probes).new.is_empty());
     }
 
     #[test]

@@ -2,7 +2,7 @@
 //!
 //! What ffprobe does not report stays empty. Nothing is guessed.
 
-use crate::utils::annotations::{AudioFacts, MediaType, Probe, SceneTake, VideoFacts};
+use crate::utils::annotations::shapes::{AudioFacts, MediaType, Probe, SceneTake, VideoFacts};
 use serde_json::Value;
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]

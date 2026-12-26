@@ -4,7 +4,7 @@
 //! recordings line up with a clip; for a wrong one, only a few do by chance.
 
 use crate::processes::proxies::rules::Role;
-use crate::utils::annotations::Probe;
+use crate::utils::annotations::shapes::Probe;
 use crate::utils::facts::rational;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};

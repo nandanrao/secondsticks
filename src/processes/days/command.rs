@@ -1,9 +1,10 @@
 //! `days`: which devices ran on each shoot day, and how far apart their clocks are (plan §5.3).
 
+use super::clock::{device_clocks, started, DeviceClock, Start};
+use super::io::{self, DayDevice};
 use crate::processes::catalog::io as catalog;
-use crate::processes::days::clock::{device_clocks, started, DeviceClock, Start};
 use crate::processes::proxies::rules::Role;
-use crate::utils::database::{DayDevice, Store, Writer};
+use crate::utils::database::{Store, Writer};
 use crate::utils::now;
 use crate::utils::report::Report;
 use crate::utils::settings::project::Project;
@@ -35,7 +36,7 @@ pub fn run(project: &Project, dry_run: bool) -> Result<Report> {
     );
 
     let clocks = device_clocks(&starts);
-    let changed = changed(&store.day_devices()?, &clocks);
+    let changed = changed(&io::latest(&store)?, &clocks);
     drop(store);
 
     let mut report = Report::new("days");
@@ -73,7 +74,7 @@ pub fn run(project: &Project, dry_run: bool) -> Result<Report> {
         report.say(format!("{} rows would be saved", changed.len()));
     } else if !changed.is_empty() {
         let mut writer = Writer::open(&project.database, &now::now())?;
-        writer.save(|batch| changed.iter().try_for_each(|row| batch.add_day_device(row)))?;
+        writer.save(|batch| changed.iter().try_for_each(|row| io::add(batch, row)))?;
         report.run = Some(writer.run().to_string());
     }
     Ok(report)

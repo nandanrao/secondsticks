@@ -1,9 +1,9 @@
 //! The earlier export code's two commands, `fixture` and `emit`, until the export is redesigned (plan §11).
 
 use crate::processes::export::model::Manifest;
+use crate::processes::export::probe::{media_candidates, probe, Probe};
 use crate::processes::export::{emit, fixture};
-use crate::processes::scan::io::walk;
-use crate::utils::ffprobe::{self, Probe};
+use crate::utils::ffprobe;
 use anyhow::{bail, Context, Result};
 use std::path::Path;
 
@@ -21,11 +21,11 @@ fn inventory(folder: &Path) -> Result<Vec<Probe>> {
     let version = ffprobe::check_version()?;
     eprintln!("using {version}");
 
-    let candidates = walk::media_candidates(folder)?;
+    let candidates = media_candidates(folder)?;
     let mut probes = Vec::new();
     let mut skipped = Vec::new();
     for p in candidates {
-        match ffprobe::probe(&p) {
+        match probe(&p) {
             Ok(pr) => probes.push(pr),
             Err(e) => skipped.push(format!("{}: {e}", p.display())),
         }

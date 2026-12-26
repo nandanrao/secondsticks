@@ -1,8 +1,10 @@
 //! `annotate`: save a correction from a person or an agent (plan §5.11).
 
+use super::merge::merge;
 use crate::processes::catalog::io as catalog;
-use crate::utils::annotations::{current, merge, Annotation, Kind};
-use crate::utils::database::{NewAnnotation, Store, Writer};
+use crate::utils::annotations::io::{self as annotations, NewAnnotation};
+use crate::utils::annotations::{current, Annotation, Kind};
+use crate::utils::database::{Store, Writer};
 use crate::utils::now;
 use crate::utils::report::Report;
 use crate::utils::settings::project::Project;
@@ -34,7 +36,7 @@ pub fn run(project: &Project, correction: &Correction) -> Result<Report> {
             "a slate correction needs --start and --end"
         );
     }
-    let rows = store.annotations(&id)?;
+    let rows = annotations::of_file(&store, &id)?;
     if let Some((start, end)) = correction.span {
         check_span(&rows, start, end)?;
     }
@@ -72,7 +74,7 @@ pub fn run(project: &Project, correction: &Correction) -> Result<Report> {
         value: value.clone(),
     };
     let mut writer = Writer::open(&project.database, &now::now())?;
-    let row = writer.save(|batch| batch.annotate(&new))?;
+    let row = writer.save(|batch| annotations::add(batch, &new))?;
     report.run = Some(writer.run().to_string());
     report.done = 1;
     report.detail("row", json!(row));

@@ -1,25 +1,20 @@
 //! `scan`: find the media in a folder, and record what each file is and where it is (plan §5.2).
 
-use crate::processes::catalog::io::same_stem_originals;
-use crate::processes::locations::changes::{self as locations, At};
-use crate::processes::proxies::rules::{self as proxies, Link};
-use crate::processes::scan::io::walk::{self, Media, Walk};
-use crate::utils::annotations::{Kind, Probe, ProxyOf, SceneTake};
-use crate::utils::database::{NewAnnotation, Store, Writer};
-use crate::utils::facts;
-use crate::utils::fingerprint::{fingerprint, Fingerprint};
+use super::io::read::{read_all, Job, Reading};
+use super::io::walk::{self, Media, Walk};
+use crate::processes::locations::changes::{changes, gone, refuse_an_empty_folder, At};
+use crate::processes::{locations, proxies};
+use crate::utils::annotations::io::{self as annotations, NewAnnotation};
+use crate::utils::annotations::Kind;
+use crate::utils::database::{Store, Writer};
+use crate::utils::fingerprint::Fingerprint;
 use crate::utils::report::{list, Failure, Report};
 use crate::utils::settings::project::Project;
 use crate::utils::{ffprobe, now};
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{ensure, Context, Result};
 use serde_json::json;
 use std::collections::{BTreeMap, HashSet};
-use std::path::{Path, PathBuf};
-use std::sync::mpsc::{sync_channel, Receiver};
-use std::sync::Mutex;
-use std::time::{Duration, Instant};
-
-const PROBERS: usize = 4;
+use std::path::Path;
 
 pub struct Options {
     pub dry_run: bool,
@@ -36,11 +31,11 @@ struct Known {
 
 impl Known {
     fn read(store: &Store) -> Result<Known> {
-        let current = store.current_locations()?;
+        let current = locations::io::current(store)?;
         Ok(Known {
             at: current.into_iter().map(|l| (l.path, l.file_id)).collect(),
             sizes: store.file_sizes()?,
-            probed: store.files_with(Kind::Probe)?,
+            probed: annotations::files_with(store, Kind::Probe)?,
         })
     }
 
@@ -73,23 +68,6 @@ impl Known {
     }
 }
 
-struct Job {
-    media: Media,
-    /// Known already: only the probe is unfinished.
-    known: Option<Fingerprint>,
-}
-
-/// What reading one file gave.
-struct Reading {
-    path: PathBuf,
-    result: Result<(Fingerprint, Option<Result<Facts>>)>,
-}
-
-struct Facts {
-    probe: Probe,
-    scene_take: Option<SceneTake>,
-}
-
 pub fn run(project: &Project, folder: &Path, options: &Options) -> Result<Report> {
     let probe_source = ffprobe::source_name()?;
     let root = folder
@@ -105,7 +83,7 @@ pub fn run(project: &Project, folder: &Path, options: &Options) -> Result<Report
 
     let mut writer = Writer::open(&project.database, &now::now())?;
     let known = Known::read(writer.read())?;
-    refuse_an_empty_folder(&known, &root, &walk)?;
+    refuse_an_empty_folder(&known.places(), path_text(&root), walk.media.len())?;
 
     let total = walk.media.len();
     let jobs = jobs(&known, walk.media, options.redo);
@@ -121,7 +99,7 @@ pub fn run(project: &Project, folder: &Path, options: &Options) -> Result<Report
         removed: vec![],
         variable_rate: vec![],
     };
-    read_all(jobs, &known, options.redo, |reading| {
+    read_all(jobs, &known.probed, options.redo, |reading| {
         saver.save(reading, &mut report)
     })?;
     let (added, mut removed, variable_rate) = (saver.added, saver.removed, saver.variable_rate);
@@ -129,21 +107,19 @@ pub fn run(project: &Project, folder: &Path, options: &Options) -> Result<Report
     // Look again: reading may have taken an hour, and the drive may be gone by now.
     let still_there = walk::media(&root)
         .context("the folder went away during the scan; nothing was marked missing")?;
-    refuse_an_empty_folder(&known, &root, &still_there)?;
+    refuse_an_empty_folder(&known.places(), path_text(&root), still_there.media.len())?;
     let found: HashSet<String> = still_there
         .media
         .iter()
         .map(|m| path_text(&m.path).to_string())
         .collect();
-    let gone = locations::gone(&known.places(), path_text(&root), &found);
-    writer.save(|batch| {
-        gone.iter()
-            .try_for_each(|(id, path)| batch.mark_missing(id, path))
-    })?;
+    let gone = gone(&known.places(), path_text(&root), &found);
+    writer.save(|batch| locations::io::mark_missing(batch, &gone))?;
     removed.extend(gone);
 
-    let (linked, unlinked) = link_proxies(&mut writer, path_text(&root))?;
-    let changes = locations::changes(&known.places_by_file(), &added, &removed);
+    let (linked, mut unlinked) = proxies::io::link_all(&mut writer)?;
+    unlinked.retain(|(path, _)| Path::new(path).starts_with(&root));
+    let changes = changes(&known.places_by_file(), &added, &removed);
 
     if !added.is_empty() || !removed.is_empty() || report.done > 0 || linked > 0 {
         report.run = Some(writer.run().to_string());
@@ -216,23 +192,6 @@ fn path_text(path: &Path) -> &str {
         .expect("the walk refuses names that are not text")
 }
 
-/// The folder an unplugged drive leaves behind can be read, and is empty.
-fn refuse_an_empty_folder(known: &Known, root: &Path, walk: &Walk) -> Result<()> {
-    let expected = known
-        .at
-        .keys()
-        .filter(|p| Path::new(p).starts_with(root))
-        .count();
-    if walk.media.is_empty() && expected > 0 {
-        bail!(
-            "{} has no media in it, but {expected} files were here before. Is the drive connected? \
-             Nothing was marked missing. If they really were deleted, scan the folder above it",
-            root.display()
-        );
-    }
-    Ok(())
-}
-
 fn jobs(known: &Known, media: Vec<Media>, redo: bool) -> Vec<Job> {
     let unfinished = |media: Media| {
         let same = known.same_file(&media).filter(|_| !redo);
@@ -245,13 +204,13 @@ fn jobs(known: &Known, media: Vec<Media>, redo: bool) -> Vec<Job> {
 }
 
 fn plan(known: &Known, root: &Path, walk: Walk, options: &Options) -> Result<Report> {
-    refuse_an_empty_folder(known, root, &walk)?;
+    refuse_an_empty_folder(&known.places(), path_text(root), walk.media.len())?;
     let found: HashSet<String> = walk
         .media
         .iter()
         .map(|m| path_text(&m.path).to_string())
         .collect();
-    let gone = locations::gone(&known.places(), path_text(root), &found);
+    let gone = gone(&known.places(), path_text(root), &found);
     let total = walk.media.len();
     let jobs = jobs(known, walk.media, options.redo);
     let bytes: u64 = jobs
@@ -276,72 +235,6 @@ fn plan(known: &Known, root: &Path, walk: Walk, options: &Options) -> Result<Rep
         gone.iter().map(|(_, path)| path).collect::<Vec<_>>(),
     );
     Ok(report)
-}
-
-/// Fingerprint one file at a time, since the disk is the limit, while a few others are probed. `save`
-/// gets each file as it finishes; if it fails, everything stops.
-fn read_all(
-    jobs: Vec<Job>,
-    known: &Known,
-    redo: bool,
-    mut save: impl FnMut(Reading) -> Result<()>,
-) -> Result<()> {
-    let bytes: u64 = jobs.iter().map(|j| j.media.size).sum();
-    let mut progress = Progress::new(jobs.len(), bytes);
-    let sizes: BTreeMap<PathBuf, u64> = jobs
-        .iter()
-        .map(|j| (j.media.path.clone(), j.media.size))
-        .collect();
-
-    let (to_probers, hashed) = sync_channel(PROBERS);
-    let (to_saver, readings) = sync_channel(PROBERS);
-    let hashed = Mutex::new(hashed);
-    std::thread::scope(|threads| {
-        threads.spawn(move || {
-            for job in jobs {
-                let path = job.media.path;
-                let file = job.known.map_or_else(|| fingerprint(&path), Ok);
-                if to_probers.send((path, file)).is_err() {
-                    return;
-                }
-            }
-        });
-        for _ in 0..PROBERS {
-            let to_saver = to_saver.clone();
-            let hashed = &hashed;
-            threads.spawn(move || {
-                while let Some((path, file)) = next(hashed) {
-                    let result = file.map(|file| {
-                        let wanted = redo || !known.probed.contains(&file.id);
-                        let facts = wanted.then(|| read_facts(&path));
-                        (file, facts)
-                    });
-                    if to_saver.send(Reading { path, result }).is_err() {
-                        return;
-                    }
-                }
-            });
-        }
-        drop(to_saver);
-        for reading in readings {
-            progress.add(sizes.get(&reading.path).copied().unwrap_or(0));
-            save(reading)?;
-        }
-        Ok(())
-    })
-}
-
-fn next<T>(queue: &Mutex<Receiver<T>>) -> Option<T> {
-    queue.lock().ok()?.recv().ok()
-}
-
-fn read_facts(path: &Path) -> Result<Facts> {
-    let output = ffprobe::output(path)?;
-    let scene_take = facts::scene_take(&output);
-    Ok(Facts {
-        probe: facts::probe(output)?,
-        scene_take,
-    })
 }
 
 struct Saver<'a> {
@@ -377,16 +270,16 @@ impl Saver<'_> {
         self.writer.save(|batch| {
             batch.add_file(&file.id, file.size)?;
             if let Some(old) = replaced {
-                batch.mark_missing(old, &path)?;
+                locations::io::mark_missing(batch, &[(old.clone(), path.clone())])?;
             }
             if is_new_here {
-                batch.add_location(&file.id, &path)?;
+                locations::io::add(batch, &file.id, &path)?;
             }
             let Some(Ok(facts)) = &facts else {
                 return Ok(());
             };
             // Two new copies of one file are both probed; the first is enough.
-            if !self.redo && batch.has_any(&file.id, Kind::Probe)? {
+            if !self.redo && annotations::has_any(batch, &file.id, Kind::Probe)? {
                 return Ok(());
             }
             let note = |kind, source: &str, value| NewAnnotation {
@@ -396,9 +289,12 @@ impl Saver<'_> {
                 span: None,
                 value,
             };
-            batch.annotate(&note(Kind::Probe, self.probe_source, json!(facts.probe)))?;
+            annotations::add(
+                batch,
+                &note(Kind::Probe, self.probe_source, json!(facts.probe)),
+            )?;
             if let Some(label) = &facts.scene_take {
-                batch.annotate(&note(Kind::SceneTake, "recorder", json!(label)))?;
+                annotations::add(batch, &note(Kind::SceneTake, "recorder", json!(label)))?;
             }
             Ok(())
         })?;
@@ -419,102 +315,5 @@ impl Saver<'_> {
             None => report.done += 1,
         }
         Ok(())
-    }
-}
-
-/// Link every `_Proxy` file whose original is known, wherever either was scanned. Returns how many, and
-/// the ones under `root` left alone, with the reason.
-fn link_proxies(writer: &mut Writer, root: &str) -> Result<(usize, Vec<(String, &'static str)>)> {
-    let store = writer.read();
-    let linked = store.proxies()?;
-    let probes: BTreeMap<String, Probe> = store
-        .latest(Kind::Probe)?
-        .into_iter()
-        .map(|(id, value)| Ok((id, serde_json::from_value(value)?)))
-        .collect::<Result<_>>()?;
-    let originals = same_stem_originals(&store.location_history()?, &linked);
-
-    let mut links = Vec::new();
-    let mut unlinked = Vec::new();
-    let mut seen = HashSet::new();
-    for place in store.current_locations()? {
-        let Some(stem) = proxies::original_stem(&place.path) else {
-            continue;
-        };
-        if linked.contains_key(&place.file_id) || !seen.insert(place.file_id.clone()) {
-            continue;
-        }
-        let Some(proxy) = probes.get(&place.file_id) else {
-            continue;
-        };
-        let candidates: Vec<(&str, &Probe)> = originals
-            .get(&stem)
-            .into_iter()
-            .flatten()
-            .filter_map(|id| Some((id.as_str(), probes.get(id)?)))
-            .filter(|(_, probe)| probe.video.is_some())
-            .collect();
-        match proxies::link(proxy, &candidates) {
-            Link::To(original) => links.push(NewAnnotation {
-                file_id: place.file_id,
-                kind: Kind::ProxyOf,
-                source: "scan".into(),
-                span: None,
-                value: json!(ProxyOf {
-                    original,
-                    preset: None
-                }),
-            }),
-            Link::None(why) if Path::new(&place.path).starts_with(root) => {
-                unlinked.push((place.path, why))
-            }
-            Link::None(_) => {}
-        }
-    }
-    writer.save(|batch| {
-        links
-            .iter()
-            .try_for_each(|link| batch.annotate(link).map(drop))
-    })?;
-    Ok((links.len(), unlinked))
-}
-
-/// A line now and then on a long scan.
-struct Progress {
-    files: usize,
-    bytes: u64,
-    files_done: usize,
-    bytes_done: u64,
-    started: Instant,
-    last: Instant,
-}
-
-impl Progress {
-    fn new(files: usize, bytes: u64) -> Progress {
-        let now = Instant::now();
-        Progress {
-            files,
-            bytes,
-            files_done: 0,
-            bytes_done: 0,
-            started: now,
-            last: now,
-        }
-    }
-
-    fn add(&mut self, bytes: u64) {
-        self.files_done += 1;
-        self.bytes_done += bytes;
-        if self.last.elapsed() > Duration::from_secs(5) {
-            self.last = Instant::now();
-            eprintln!(
-                "{}/{} files, {:.1}/{:.1} GB, {:.0} MB/s",
-                self.files_done,
-                self.files,
-                self.bytes_done as f64 / 1e9,
-                self.bytes as f64 / 1e9,
-                self.bytes_done as f64 / 1e6 / self.started.elapsed().as_secs_f64()
-            );
-        }
     }
 }

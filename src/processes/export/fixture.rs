@@ -12,7 +12,7 @@
 //! the `_REVIEW` bin.
 
 use crate::processes::export::model::{Clap, Clip, Device, Manifest, Segment, Take, Unmatched};
-use crate::utils::ffprobe::{Kind, Probe};
+use crate::processes::export::probe::{Kind, Probe};
 use std::collections::BTreeMap;
 
 pub fn build(

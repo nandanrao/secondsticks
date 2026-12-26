@@ -1,6 +1,8 @@
 //! `show`: everything known about one file (plan §5.10).
 
 use crate::processes::catalog::io as catalog;
+use crate::processes::{locations, proxies};
+use crate::utils::annotations::io::of_file;
 use crate::utils::annotations::{current, Annotation, Kind};
 use crate::utils::database::Store;
 use crate::utils::report::Report;
@@ -42,22 +44,22 @@ pub fn run(project: &Project, wanted: &str, kind: Option<&str>, all: bool) -> Re
             json!(file.places.first().map(|p| &p.device)),
         );
     }
-    let links = store.proxies()?;
-    let proxies: Vec<&String> = links
+    let links = proxies::io::linked(&store)?;
+    let linked: Vec<&String> = links
         .iter()
         .filter(|(_, o)| **o == id)
         .map(|(p, _)| p)
         .collect();
-    shown.insert("proxies".into(), json!(proxies));
+    shown.insert("proxies".into(), json!(linked));
     if all {
-        let places = store.location_history()?;
+        let places = locations::io::history(&store)?;
         let places = places.iter().filter(|e| e.file_id == id);
         let places = places
             .map(|e| json!({"path": e.path, "missing": e.missing, "recorded_at": e.recorded_at}));
         shown.insert("location_history".into(), places.collect());
     }
 
-    let rows = store.annotations(&id)?;
+    let rows = of_file(&store, &id)?;
     let mut annotations = Map::new();
     for each in Kind::ALL
         .into_iter()

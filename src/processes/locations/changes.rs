@@ -1,5 +1,6 @@
 //! Working out what happened to files between two scans (plan §3.3, §5.2).
 
+use anyhow::{bail, Result};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
@@ -14,6 +15,19 @@ pub fn gone(recorded: &[At], folder: &str, found: &HashSet<String>) -> Vec<At> {
         .filter(|(_, path)| Path::new(path).starts_with(folder) && !found.contains(path))
         .cloned()
         .collect()
+}
+
+/// The folder an unplugged drive leaves behind can be read, and is empty. Nothing in it is missing.
+pub fn refuse_an_empty_folder(recorded: &[At], folder: &str, found: usize) -> Result<()> {
+    let is_inside = |(_, path): &&At| Path::new(path).starts_with(folder);
+    let expected = recorded.iter().filter(is_inside).count();
+    if found == 0 && expected > 0 {
+        bail!(
+            "{folder} has no media in it, but {expected} files were here before. Is the drive connected? \
+             Nothing was marked missing. If they really were deleted, scan the folder above it"
+        );
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -96,6 +110,14 @@ mod tests {
         let recorded = at(&[("a", "/d/1/A"), ("b", "/d/1/B"), ("c", "/d/10/C")]);
         let found = HashSet::from(["/d/1/A".to_string()]);
         assert_eq!(gone(&recorded, "/d/1", &found), at(&[("b", "/d/1/B")]));
+    }
+
+    #[test]
+    fn an_empty_folder_is_refused_only_if_files_were_there() {
+        let recorded = at(&[("a", "/d/1/A")]);
+        assert!(refuse_an_empty_folder(&recorded, "/d/1", 0).is_err());
+        assert!(refuse_an_empty_folder(&recorded, "/d/1", 1).is_ok());
+        assert!(refuse_an_empty_folder(&recorded, "/d/2", 0).is_ok());
     }
 
     #[test]

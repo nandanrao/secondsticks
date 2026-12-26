@@ -1,3 +1,5 @@
+//! What every process uses. Nothing here may use a process.
+
 pub mod annotations;
 pub mod database;
 pub mod facts;

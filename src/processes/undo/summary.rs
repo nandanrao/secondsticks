@@ -1,19 +1,8 @@
-//! Which later runs rest on an earlier one, and what a run was (plan §3.6, §5.12).
+//! What a run was, for the list a person picks from (plan §5.12).
 
 use crate::utils::annotations::is_correction_source;
+use crate::utils::database::runs::RunSummary;
 use std::collections::BTreeMap;
-
-/// Everything one run saved, counted.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct RunSummary {
-    pub run: String,
-    pub files: usize,
-    pub locations: usize,
-    /// (kind, source) → rows
-    pub annotations: BTreeMap<(String, String), usize>,
-    pub annotated_files: usize,
-    pub day_devices: usize,
-}
 
 impl RunSummary {
     /// The command that wrote it, worked out from what it left behind.
