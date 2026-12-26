@@ -1200,9 +1200,19 @@ in the file. The offset (§9.5) is the sound file's start on the timeline minus 
 | `00453_Lav2-41.WAV` | 7.042 | −0.125 |
 | `00412_Lav1-57VO.WAV` | 6.958 | −0.208 |
 
-**The key is not always right.** The user says a few days were synced poorly in Premiere, and will find out which. Until then, a
-disagreement with the key is a question, not a mistake by the tool. The weakest days by the check below, none of them
-among the ten copied, are round 1 days 10 and 13 (no take confirmed by sound), round 2 day 10 (2 of 14) and round 2 day 7 (13 of 24).
+**The key is not always right.** The user says scenes **70, 70A and 131** were done badly in Premiere, so they are never scored
+(`BAD_IN_KEY` in `scripts/devspace.py`). All are in round 2:
+
+- **131** (day 17): sound matching could not confirm 5 of its 8 takes, and two of the other three are 53 and 87 ms out.
+- **70 and 70A** (day 1): the sound that is there lines up within 28 ms, so the fault is something else. None of that day's 20 lav
+  files is used in any take, and `70A_1` uses a file the recorder called scene 70 take 4.
+
+**Many takes leave out sound that exists,** so a file we match that is not in the key may still be right. Count these apart from wrong matches.
+
+- In 70 takes on nine days of round 2, one of the Zoom's two tracks (`_Tr1`, `_Tr2`) is not in the sequence. Of the 37 in the ten copied days, 35 hold
+  real sound and 2 are silent (`106B_1`, `69A_1`). Day 6 is the worst: 27 of 29 takes.
+- One file is not always one microphone. The round 1 MixPre and the Zoom F6 (day 20) put every microphone in one file: five on round 1 day 11, up to six or so on
+  day 20. Those takes are complete with one file.
 
 **How far to trust it.** Each pair was compared by matching the sound itself:
 

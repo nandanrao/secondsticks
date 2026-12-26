@@ -13,7 +13,7 @@ from collections import defaultdict
 from datetime import datetime
 from pathlib import Path
 
-from devspace import PRISTINE, RUN
+from devspace import BAD_IN_KEY, PRISTINE, RUN
 
 SYNC_IS_STEADY_S = 5
 
@@ -56,6 +56,8 @@ def main() -> None:
 
     true_offsets = defaultdict(list)
     for take in json.loads((PRISTINE / "truth/truth.json").read_text()):
+        if (take["round"], take["setup"]) in BAD_IN_KEY:
+            continue
         for pair in take["sounds"]:
             found = starts.get((take["day_folder"], Path(pair["path"]).name.lower()))
             if found and pair["verdict"] == "confirmed":

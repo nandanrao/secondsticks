@@ -27,6 +27,9 @@ SOUND_DIRS = {
 
 DAYS = [(1, 5), (1, 11), (2, 2), (2, 3), (2, 6), (2, 15), (2, 17), (2, 20), (2, 21), (2, 22)]
 
+# (round, setup) the user says were done badly in Premiere. Never score against these.
+BAD_IN_KEY = {(2, "70"), (2, "70A"), (2, "131")}
+
 
 def day_folder(round_no: int, day: int) -> str:
     """Day numbers repeat between the rounds, so the folder names carry both."""
