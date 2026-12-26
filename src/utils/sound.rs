@@ -6,7 +6,8 @@
     clippy::disallowed_macros
 )]
 
-use crate::utils::annotations::shapes::AudioFacts;
+use crate::utils::annotations::shapes::{AudioFacts, Probe};
+use serde_json::Value;
 
 /// The start of an ffmpeg filter that adds every channel of every track. Naming the channels stops ffmpeg from
 /// taking six microphones for surround sound, and dropping the one it thinks is a subwoofer.
@@ -19,6 +20,22 @@ pub fn mix(tracks: &[AudioFacts]) -> String {
     let each: String = tracks.iter().enumerate().map(one).collect();
     let names: String = (0..count).map(|i| format!("[t{i}]")).collect();
     format!("{each}{names}amix=inputs={count}:normalize=0")
+}
+
+/// How long its sound is, which can be a little shorter than its picture.
+pub fn length_s(probe: &Probe) -> f64 {
+    let streams = probe.ffprobe["streams"].as_array();
+    let tracks = streams.into_iter().flatten();
+    tracks
+        .filter(|s| s["codec_type"] == "audio")
+        .filter_map(|s| seconds(&s["duration"]))
+        .reduce(f64::max)
+        .unwrap_or(probe.duration_s)
+}
+
+/// ffprobe writes numbers as text.
+pub fn seconds(value: &Value) -> Option<f64> {
+    value.as_str()?.parse().ok()
 }
 
 #[cfg(test)]

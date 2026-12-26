@@ -1,7 +1,7 @@
 //! `show`: everything known about one file (plan §5.10).
 
 use crate::processes::catalog::io as catalog;
-use crate::processes::{locations, proxies};
+use crate::processes::{locations, proxies, sync};
 use crate::utils::annotations::io::of_file;
 use crate::utils::annotations::{current, Annotation, Kind};
 use crate::utils::database::Store;
@@ -9,6 +9,7 @@ use crate::utils::report::Report;
 use crate::utils::settings::project::Project;
 use anyhow::{Context, Result};
 use serde_json::{json, Map, Value};
+use std::collections::HashMap;
 
 pub fn run(project: &Project, wanted: &str, kind: Option<&str>, all: bool) -> Result<Report> {
     let kind = kind.map(Kind::parse).transpose()?;
@@ -58,6 +59,23 @@ pub fn run(project: &Project, wanted: &str, kind: Option<&str>, all: bool) -> Re
             .map(|e| json!({"path": e.path, "missing": e.missing, "recorded_at": e.recorded_at}));
         shown.insert("location_history".into(), places.collect());
     }
+
+    // The files recorded at the same time as this one.
+    let paths: HashMap<&str, &str> = files.iter().map(|f| (f.id.as_str(), f.path())).collect();
+    let pairs = sync::io::latest(&store)?;
+    let pairs = pairs.iter().filter_map(|p| {
+        let (role, other) = match () {
+            _ if p.clip_id == id => ("sound", &p.sound_id),
+            _ if p.sound_id == id => ("clip", &p.clip_id),
+            _ => return None,
+        };
+        let path = paths.get(other.as_str());
+        (all || p.together).then(|| {
+            json!({role: other, "path": path, "together": p.together, "offset_s": p.offset_s,
+                "source": p.source, "value": p.value})
+        })
+    });
+    shown.insert("pairs".into(), pairs.collect());
 
     let rows = of_file(&store, &id)?;
     let mut annotations = Map::new();

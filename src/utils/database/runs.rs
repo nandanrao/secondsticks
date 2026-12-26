@@ -18,24 +18,45 @@ pub struct RunSummary {
     pub annotations: BTreeMap<(String, String), usize>,
     pub annotated_files: usize,
     pub day_devices: usize,
+    pub pairs: usize,
+    /// Whether the pairs are what a person or an agent said.
+    pub pairs_said: bool,
 }
 
 impl Store {
     /// Every run still in the database, newest first.
     pub fn runs(&self) -> Result<Vec<RunSummary>> {
         let mut runs: BTreeMap<String, RunSummary> = BTreeMap::new();
-        let counts: Vec<(String, usize, usize, usize)> = self.query(
-            "SELECT run, sum(f), sum(l), sum(d) FROM (
-               SELECT created_at AS run, 1 AS f, 0 AS l, 0 AS d FROM files
-               UNION ALL SELECT recorded_at, 0, 1, 0 FROM locations
-               UNION ALL SELECT created_at, 0, 0, 1 FROM day_devices
+        let counts: Vec<(String, usize, usize, usize, usize)> = self.query(
+            "SELECT run, sum(f), sum(l), sum(d), sum(p) FROM (
+               SELECT created_at AS run, 1 AS f, 0 AS l, 0 AS d, 0 AS p FROM files
+               UNION ALL SELECT recorded_at, 0, 1, 0, 0 FROM locations
+               UNION ALL SELECT created_at, 0, 0, 1, 0 FROM day_devices
+               UNION ALL SELECT created_at, 0, 0, 0, 1 FROM pairs
              ) GROUP BY run",
             &[],
-            |r| Ok((r.get(0)?, count(r, 1)?, count(r, 2)?, count(r, 3)?)),
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    count(r, 1)?,
+                    count(r, 2)?,
+                    count(r, 3)?,
+                    count(r, 4)?,
+                ))
+            },
         )?;
-        for (run, files, locations, day_devices) in counts {
+        for (run, files, locations, day_devices, pairs) in counts {
             let entry = runs.entry(run).or_default();
-            (entry.files, entry.locations, entry.day_devices) = (files, locations, day_devices);
+            (entry.files, entry.locations, entry.day_devices, entry.pairs) =
+                (files, locations, day_devices, pairs);
+        }
+        let said: Vec<String> = self.query(
+            "SELECT DISTINCT created_at FROM pairs WHERE source IN ('human', 'agent')",
+            &[],
+            |r| Ok(r.get(0)?),
+        )?;
+        for run in said {
+            runs.entry(run).or_default().pairs_said = true;
         }
         let annotations: Vec<(String, String, String, usize)> = self.query(
             "SELECT created_at, kind, source, count(*) FROM annotations GROUP BY 1, 2, 3",
@@ -63,7 +84,7 @@ impl Store {
 
     /// Later runs that rest on what `run` saved, oldest first.
     pub fn runs_depending_on(&self, run: &str) -> Result<BTreeSet<String>> {
-        const DEPENDENTS: [&str; 6] = [
+        const DEPENDENTS: [&str; 7] = [
             // About a file that run added.
             "SELECT l.recorded_at FROM locations l JOIN files f ON f.id = l.file_id
              WHERE f.created_at = ?1 AND l.recorded_at > ?1",
@@ -85,6 +106,13 @@ impl Store {
             "SELECT d.created_at FROM day_devices d WHERE d.created_at > ?1
                AND (EXISTS (SELECT 1 FROM locations WHERE recorded_at = ?1)
                  OR EXISTS (SELECT 1 FROM annotations WHERE created_at = ?1 AND kind IN ('probe', 'proxy_of')))",
+            // Pairs are worked out from places, clocks and slates.
+            "SELECT p.created_at FROM pairs p WHERE p.created_at > ?1 AND p.source NOT IN ('human', 'agent')
+               AND (EXISTS (SELECT 1 FROM locations WHERE recorded_at = ?1)
+                 OR EXISTS (SELECT 1 FROM day_devices WHERE created_at = ?1)
+                 OR EXISTS (SELECT 1 FROM annotations WHERE created_at = ?1
+                            AND kind IN ('probe', 'proxy_of', 'slate_read'))
+                 OR EXISTS (SELECT 1 FROM pairs WHERE created_at = ?1))",
         ];
         let mut found = BTreeSet::new();
         for sql in DEPENDENTS {

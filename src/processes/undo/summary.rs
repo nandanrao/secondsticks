@@ -18,6 +18,10 @@ impl RunSummary {
             "scan"
         } else if self.day_devices > 0 {
             "days"
+        } else if self.pairs_said {
+            "pair"
+        } else if self.pairs > 0 {
+            "sync"
         } else if self.annotations.keys().any(is_annotate) {
             "annotate"
         } else {
@@ -34,7 +38,8 @@ impl RunSummary {
     }
 
     pub fn rows(&self) -> usize {
-        self.files + self.locations + self.day_devices + self.annotations.values().sum::<usize>()
+        let annotations: usize = self.annotations.values().sum();
+        self.files + self.locations + self.day_devices + self.pairs + annotations
     }
 
     pub fn contents(&self) -> String {
@@ -47,6 +52,7 @@ impl RunSummary {
             (self.files, "file", "files"),
             (self.locations, "location", "locations"),
             (self.day_devices, "day device", "day devices"),
+            (self.pairs, "pair", "pairs"),
         ] {
             if count > 0 {
                 parts.push(format!("{count} {}", if count == 1 { one } else { many }));

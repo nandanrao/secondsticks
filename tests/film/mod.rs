@@ -81,7 +81,7 @@ impl Film {
 
     pub fn rows(&self) -> Rows {
         let db = rusqlite::Connection::open(self.project.join("secondsticks.db")).unwrap();
-        ["files", "locations", "annotations", "day_devices"]
+        ["files", "locations", "annotations", "day_devices", "pairs"]
             .map(|t| (t, table(&db, t)))
             .into()
     }
@@ -118,6 +118,26 @@ impl Film {
         path
     }
 
+    /// A clip in a room full of noise. The same `room` is the same noise; `from` is when in it the clip starts.
+    pub fn heard_clip(&self, name: &str, room: u32, from: f64, seconds: f64) -> PathBuf {
+        let path = self.path(name);
+        let (noise, seconds) = (noise(room, from), seconds.to_string());
+        let picture = "testsrc=size=64x36:rate=24";
+        let args = [
+            "-f", "lavfi", "-i", picture, "-f", "lavfi", "-i", &noise, "-t", &seconds,
+        ];
+        ffmpeg(&args, &[], &path);
+        path
+    }
+
+    /// The same for a sound file.
+    pub fn heard_sound(&self, name: &str, room: u32, from: f64, seconds: f64) -> PathBuf {
+        let path = self.path(name);
+        let (noise, seconds) = (noise(room, from), seconds.to_string());
+        ffmpeg(&["-f", "lavfi", "-i", &noise, "-t", &seconds], &[], &path);
+        path
+    }
+
     pub fn silence(&self, name: &str) -> PathBuf {
         let path = self.path(name);
         ffmpeg(&["-f", "lavfi", "-i", "anullsrc=d=1"], &[], &path);
@@ -147,6 +167,10 @@ impl Film {
         ffmpeg(&args, &[("creation_time", date)], &path);
         path
     }
+}
+
+fn noise(room: u32, from: f64) -> String {
+    format!("anoisesrc=seed={room}:amplitude=0.3,atrim=start={from},asetpts=PTS-STARTPTS")
 }
 
 fn table(db: &rusqlite::Connection, name: &str) -> Vec<String> {

@@ -6,10 +6,12 @@ use crate::processes::days::command as days;
 use crate::processes::describe::command as describe;
 use crate::processes::export::{command as export, emit};
 use crate::processes::init::command as init;
+use crate::processes::pair::command as pair;
 use crate::processes::scan::command as scan;
 use crate::processes::show::command as show;
 use crate::processes::slate_find::command as slate_find;
 use crate::processes::slate_read::command as slate_read;
+use crate::processes::sync::command as sync;
 use crate::processes::transcribe::command as transcribe;
 use crate::processes::undo::command as undo;
 use crate::utils::annotations::Way;
@@ -91,6 +93,15 @@ enum Cmd {
         redo: bool,
     },
 
+    /// Match every clip with its sound files, and line them up. Free.
+    Sync {
+        /// A folder, or one file. The whole of each day it holds is done. Without it, the whole film.
+        path: Option<String>,
+        /// Show the result, and save nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
+
     /// Print everything known about one file.
     Show {
         /// A path, the end of one, or the start of a file ID.
@@ -116,6 +127,24 @@ enum Cmd {
         start: Option<f64>,
         #[arg(long, requires = "start")]
         end: Option<f64>,
+        /// Who said so. An agent uses `human` only for what a person told it.
+        #[arg(long = "as", value_enum, default_value_t = Source::Agent)]
+        source: Source,
+        /// Check it and show what would be saved.
+        #[arg(long)]
+        dry_run: bool,
+    },
+
+    /// Say that a clip and a sound file belong together, or do not. `sync` never changes what you said.
+    Pair {
+        clip: String,
+        sound: String,
+        /// How many seconds into the clip the sound starts. Negative if the sound started first.
+        #[arg(long, allow_negative_numbers = true)]
+        offset: Option<f64>,
+        /// They do not belong together.
+        #[arg(long, conflicts_with = "offset")]
+        not: bool,
         /// Who said so. An agent uses `human` only for what a person told it.
         #[arg(long = "as", value_enum, default_value_t = Source::Agent)]
         source: Source,
@@ -190,6 +219,15 @@ impl By {
 enum Source {
     Agent,
     Human,
+}
+
+impl Source {
+    fn name(self) -> &'static str {
+        match self {
+            Source::Agent => "agent",
+            Source::Human => "human",
+        }
+    }
 }
 
 #[derive(Args)]
@@ -301,6 +339,10 @@ fn run(cmd: Cmd) -> Result<Option<Report>> {
             };
             describe::run(&project()?, &options)?
         }
+        Cmd::Sync { path, dry_run } => {
+            let path = path.as_deref();
+            sync::run(&project()?, &sync::Options { path, dry_run })?
+        }
         Cmd::Show { file, kind, all } => show::run(&project()?, &file, kind.as_deref(), all)?,
         Cmd::Annotate {
             file,
@@ -311,10 +353,7 @@ fn run(cmd: Cmd) -> Result<Option<Report>> {
             source,
             dry_run,
         } => {
-            let source = match source {
-                Source::Agent => "agent",
-                Source::Human => "human",
-            };
+            let source = source.name();
             let span = start.zip(end);
             let request = Request {
                 wanted: &file,
@@ -325,6 +364,24 @@ fn run(cmd: Cmd) -> Result<Option<Report>> {
                 dry_run,
             };
             annotate::run(&project()?, &request)?
+        }
+        Cmd::Pair {
+            clip,
+            sound,
+            offset,
+            not,
+            source,
+            dry_run,
+        } => {
+            let request = pair::Request {
+                clip: &clip,
+                sound: &sound,
+                offset_s: offset,
+                not,
+                source: source.name(),
+                dry_run,
+            };
+            pair::run(&project()?, &request)?
         }
         Cmd::Undo { run: None, .. } => undo::list(&project()?)?,
         Cmd::Undo {

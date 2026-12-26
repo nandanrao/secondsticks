@@ -2,7 +2,7 @@
 
 use crate::utils::annotations::shapes::Probe;
 use crate::utils::ffprobe;
-use crate::utils::sound::mix;
+use crate::utils::sound::{length_s, mix, seconds};
 use anyhow::{bail, ensure, Context, Result};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -41,7 +41,7 @@ pub fn small_copy(source: &Path, probe: &Probe, folder: &Path) -> Result<Option<
             .args(["-c:a", "flac", "-sample_fmt", "s16"])
             .arg(&small),
     )?;
-    let expected = sound_length(probe);
+    let expected = length_s(probe);
     let output = ffprobe::output(&small)?;
     let length = seconds(&output["format"]["duration"]).context("the copy has no length")?;
     ensure!(
@@ -66,21 +66,6 @@ fn peak_db(said: &str) -> Result<f64> {
             .parse()
             .with_context(|| format!("a loudness of {peak}")),
     }
-}
-
-/// The sound can be a little shorter than the picture.
-fn sound_length(probe: &Probe) -> f64 {
-    let streams = probe.ffprobe["streams"].as_array();
-    let tracks = streams.into_iter().flatten();
-    tracks
-        .filter(|s| s["codec_type"] == "audio")
-        .filter_map(|s| seconds(&s["duration"]))
-        .reduce(f64::max)
-        .unwrap_or(probe.duration_s)
-}
-
-fn seconds(value: &serde_json::Value) -> Option<f64> {
-    value.as_str()?.parse().ok()
 }
 
 fn ffmpeg(command: &mut Command) -> Result<String> {

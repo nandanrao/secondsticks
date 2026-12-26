@@ -12,7 +12,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const SCHEMA: &str = include_str!("schema.sql");
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
+/// Turns a version 1 database into version 2.
+const TO_VERSION_2: &str = include_str!("version_2.sql");
 
 /// A program being started, such as ffmpeg, holds a copy of our lock for an instant, even after we let go of it.
 const LOCK_TRIES: u32 = 10;
@@ -25,11 +27,13 @@ pub enum Table {
     Locations,
     Annotations,
     DayDevices,
+    Pairs,
 }
 
 impl Table {
     /// Tables that refer to others come first, so rows can be deleted in this order.
-    const ALL: [Table; 4] = [
+    const ALL: [Table; 5] = [
+        Table::Pairs,
         Table::Annotations,
         Table::DayDevices,
         Table::Locations,
@@ -42,6 +46,7 @@ impl Table {
             Table::Locations => "locations",
             Table::Annotations => "annotations",
             Table::DayDevices => "day_devices",
+            Table::Pairs => "pairs",
         }
     }
 
@@ -49,7 +54,7 @@ impl Table {
     fn run_column(self) -> &'static str {
         match self {
             Table::Locations => "recorded_at",
-            Table::Files | Table::Annotations | Table::DayDevices => "created_at",
+            Table::Files | Table::Annotations | Table::DayDevices | Table::Pairs => "created_at",
         }
     }
 }
@@ -84,6 +89,7 @@ impl Store {
 
     /// Open for reading only. Works while another command is writing.
     pub fn open(path: &Path) -> Result<Store> {
+        upgrade(path)?;
         Store::connect(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
     }
 
@@ -92,8 +98,7 @@ impl Store {
             .with_context(|| format!("opening {}", path.display()))?;
         conn.busy_timeout(Duration::from_secs(10))?;
         conn.pragma_update(None, "foreign_keys", true)?;
-        let version: i64 = conn
-            .pragma_query_value(None, "user_version", |r| r.get(0))
+        let version = version(&conn)
             .with_context(|| format!("{} is not a secondsticks database", path.display()))?;
         ensure!(
             version == SCHEMA_VERSION,
@@ -130,6 +135,31 @@ impl Store {
     }
 }
 
+fn version(conn: &Connection) -> rusqlite::Result<i64> {
+    conn.pragma_query_value(None, "user_version", |r| r.get(0))
+}
+
+/// Bring a database made by an older program up to date. This only adds tables.
+fn upgrade(path: &Path) -> Result<()> {
+    let is_old = || -> Result<bool> {
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY;
+        let conn = Connection::open_with_flags(path, flags)
+            .with_context(|| format!("opening {}", path.display()))?;
+        Ok(version(&conn).is_ok_and(|v| v == 1))
+    };
+    if !is_old()? {
+        return Ok(());
+    }
+    let _lock = lock_for(path)?;
+    if is_old()? {
+        let mut conn = Connection::open(path)?;
+        let tx = conn.transaction()?;
+        tx.execute_batch(TO_VERSION_2)?;
+        tx.commit()?;
+    }
+    Ok(())
+}
+
 fn query<T, C: FromIterator<T>>(
     conn: &Connection,
     sql: &str,
@@ -154,6 +184,7 @@ fn query<T, C: FromIterator<T>>(
 impl Writer {
     /// Open for writing, or fail at once if another command already is. `now` stamps every row.
     pub fn open(path: &Path, now: &str) -> Result<Writer> {
+        upgrade(path)?;
         let lock = lock_for(path)?;
         let store = Store::connect(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         let run = runs::after_every_run(&store, now)?;
@@ -299,6 +330,22 @@ mod tests {
         let from_a_batch: Result<Vec<String>> = writer.save(|b| b.query(sql, &[], read));
         assert!(from_a_batch.is_err());
         assert_eq!(sizes(writer.read()).len(), 1);
+    }
+
+    #[test]
+    fn an_older_database_is_brought_up_to_date() {
+        let shape = |path: &Path| -> BTreeSet<String> {
+            let store = Store::open(path).unwrap();
+            let sql = "SELECT name || coalesce(sql, '') FROM sqlite_master";
+            store.query(sql, &[], |r| Ok(r.get(0)?)).unwrap()
+        };
+        let (_dir, path) = film();
+        let new = shape(&path);
+        let conn = Connection::open(&path).unwrap();
+        let to_version_1 = "DROP TABLE pairs; PRAGMA user_version = 1;";
+        conn.execute_batch(to_version_1).unwrap();
+        drop(conn);
+        assert_eq!(shape(&path), new);
     }
 
     #[test]

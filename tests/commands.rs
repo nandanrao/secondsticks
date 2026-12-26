@@ -11,6 +11,8 @@ mod days;
 mod describe;
 #[path = "../src/processes/locations/end_to_end.rs"]
 mod locations;
+#[path = "../src/processes/pair/end_to_end.rs"]
+mod pair;
 #[path = "../src/processes/proxies/end_to_end.rs"]
 mod proxies;
 #[path = "../src/processes/scan/end_to_end.rs"]
@@ -19,6 +21,8 @@ mod scan;
 mod slate_find;
 #[path = "../src/processes/slate_read/end_to_end.rs"]
 mod slate_read;
+#[path = "../src/processes/sync/end_to_end.rs"]
+mod sync;
 #[path = "../src/processes/transcribe/end_to_end.rs"]
 mod transcribe;
 #[path = "../src/processes/undo/end_to_end.rs"]

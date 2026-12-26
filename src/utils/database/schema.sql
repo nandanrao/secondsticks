@@ -32,6 +32,19 @@ CREATE TABLE day_devices (
   created_at  TEXT NOT NULL
 );
 
+-- Which sound was recorded during which clip. The latest row for a clip and a sound counts.
+CREATE TABLE pairs (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  clip_id     TEXT NOT NULL REFERENCES files(id),
+  sound_id    TEXT NOT NULL REFERENCES files(id),
+  together    INTEGER NOT NULL,   -- 0 = they do not belong together after all
+  offset_s    REAL,               -- how far into the clip the sound starts; NULL = unknown
+  source      TEXT NOT NULL,
+  value       TEXT NOT NULL,      -- JSON
+  created_at  TEXT NOT NULL
+);
+
+CREATE INDEX pairs_clip_sound      ON pairs (clip_id, sound_id);
 CREATE INDEX locations_file_path   ON locations (file_id, path);
 CREATE INDEX locations_path        ON locations (path);
 CREATE INDEX annotations_file_kind ON annotations (file_id, kind);
@@ -55,4 +68,4 @@ WHERE kind = 'proxy_of'
   AND id = (SELECT max(id) FROM annotations
             WHERE file_id = a.file_id AND kind = 'proxy_of');
 
-PRAGMA user_version = 1;
+PRAGMA user_version = 2;

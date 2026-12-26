@@ -139,7 +139,7 @@ fn pairs(window: &[(f64, usize, usize)]) -> usize {
 }
 
 /// The shortest way round the clock.
-fn fold(gap: f64, day: Option<f64>) -> f64 {
+pub fn fold(gap: f64, day: Option<f64>) -> f64 {
     day.map_or(gap, |day| (gap + day / 2.0).rem_euclid(day) - day / 2.0)
 }
 
