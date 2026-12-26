@@ -1,27 +1,91 @@
-#![allow(dead_code)] // until the commands that use the database land
+#![allow(dead_code)] // until check and days land
 
+mod cli;
 mod core;
 mod emit;
 mod fixture;
 mod io;
 
-use crate::core::model::Manifest;
-use crate::io::ffprobe::{self, Kind, Probe};
-use anyhow::{bail, Context, Result};
-use clap::{Parser, Subcommand};
+use crate::cli::annotate::Correction;
+use crate::cli::report::{Failure, Report};
+use crate::cli::{annotate, export, init, scan, show, undo};
+use crate::io::project::Project;
+use anyhow::Result;
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 
 #[derive(Parser)]
-#[command(name = "secondsticks", version, about = "Pre-NLE dailies pipeline")]
+#[command(
+    name = "secondsticks",
+    version,
+    about = "A catalog of everything shot on a film"
+)]
 struct Cli {
+    /// Print one result as JSON, in the same shape for every command.
+    #[arg(long, global = true)]
+    json: bool,
     #[command(subcommand)]
     cmd: Cmd,
 }
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Inventory + VFR gate. No API calls, no cost.
-    Scan { folder: PathBuf },
+    /// Start a film in this folder, which must be empty.
+    Init,
+
+    /// Record the video and audio in a folder: what each file is, and where. Free.
+    Scan {
+        folder: PathBuf,
+        /// Show what would be read, and save nothing.
+        #[arg(long)]
+        dry_run: bool,
+        /// Read every file again in full, even those already known.
+        #[arg(long)]
+        redo: bool,
+    },
+
+    /// Print everything known about one file.
+    Show {
+        /// A path, the end of one, or the start of a file ID.
+        file: String,
+        /// Only this kind, such as probe or slate_read.
+        #[arg(long)]
+        kind: Option<String>,
+        /// Older answers and places too.
+        #[arg(long)]
+        all: bool,
+    },
+
+    /// Save a correction. Fields left out keep their value.
+    Annotate {
+        /// A path, the end of one, or the start of a file ID.
+        file: String,
+        /// Such as scene_take, slate_read or slate_found.
+        kind: String,
+        /// Such as '{"scene": "69A", "take": 4}'
+        value: String,
+        /// Seconds from the start of the file.
+        #[arg(long, requires = "end")]
+        start: Option<f64>,
+        #[arg(long, requires = "start")]
+        end: Option<f64>,
+        /// Who said so. An agent uses `human` only for what a person told it.
+        #[arg(long = "as", value_enum, default_value_t = Source::Agent)]
+        source: Source,
+        /// Check it and show what would be saved.
+        #[arg(long)]
+        dry_run: bool,
+    },
+
+    /// List recent runs, or take back everything one of them saved.
+    Undo {
+        /// A run from the list, such as 2026-12-26T18:04:11.220Z
+        run: Option<String>,
+        /// Show what would be removed.
+        #[arg(long)]
+        dry_run: bool,
+    },
 
     /// Format test harness: probe real media, invent plausible labels, write manifest.json.
     Fixture {
@@ -32,230 +96,129 @@ enum Cmd {
     },
 
     /// Render manifest.json to importable files.
-    Emit {
-        folder: PathBuf,
-        #[arg(long, default_value = "xmeml,csv,xmp")]
-        format: String,
-        /// Rewrite the media root so pathurls resolve on the import machine,
-        /// e.g. --path-prefix /Volumes/SHOOT/DAY_03
-        #[arg(long)]
-        path_prefix: Option<String>,
-        #[arg(long, value_enum, default_value_t = emit::AudioLayout::PerChannel)]
-        audio_layout: emit::AudioLayout,
-        #[arg(long)]
-        project_name: Option<String>,
-        #[arg(long, default_value_t = 0.7)]
-        review_threshold: f64,
-        /// Declare camera scratch audio on the file element.
-        #[arg(long)]
-        include_scratch: bool,
-        /// Also declare a master clip per source file, so the project panel
-        /// carries scene/take before any sequence is opened.
-        #[arg(long)]
-        master_clips: bool,
-    },
+    Emit(EmitArgs),
 }
 
-fn main() -> Result<()> {
-    match Cli::parse().cmd {
-        Cmd::Scan { folder } => scan(&folder),
-        Cmd::Fixture { folder, script } => build_fixture(&folder, script.as_deref()),
-        Cmd::Emit {
+#[derive(Clone, Copy, ValueEnum)]
+enum Source {
+    Agent,
+    Human,
+}
+
+#[derive(Args)]
+struct EmitArgs {
+    folder: PathBuf,
+    #[arg(long, default_value = "xmeml,csv,xmp")]
+    format: String,
+    /// Rewrite the media root so pathurls resolve on the import machine,
+    /// e.g. --path-prefix /Volumes/SHOOT/DAY_03
+    #[arg(long)]
+    path_prefix: Option<String>,
+    #[arg(long, value_enum, default_value_t = emit::AudioLayout::PerChannel)]
+    audio_layout: emit::AudioLayout,
+    #[arg(long)]
+    project_name: Option<String>,
+    #[arg(long, default_value_t = 0.7)]
+    review_threshold: f64,
+    /// Declare camera scratch audio on the file element.
+    #[arg(long)]
+    include_scratch: bool,
+    /// Also declare a master clip per source file, so the project panel
+    /// carries scene/take before any sequence is opened.
+    #[arg(long)]
+    master_clips: bool,
+}
+
+/// 0: everything worked. 1: it ran, but some files failed. 2: it could not run.
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    match run(cli.cmd) {
+        Ok(Some(report)) => {
+            report.print(cli.json);
+            ExitCode::from(report.exit_code())
+        }
+        Ok(None) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("error: {error:#}");
+            if cli.json {
+                let mut report = Report::new("");
+                let error = format!("{error:#}");
+                report.failed.push(Failure {
+                    file: None,
+                    path: None,
+                    error,
+                });
+                report.print(true);
+            }
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn run(cmd: Cmd) -> Result<Option<Report>> {
+    let here = std::env::current_dir()?;
+    let project = || Project::find(&here);
+    let report = match cmd {
+        Cmd::Init => init::run(&here)?,
+        Cmd::Scan {
             folder,
-            format,
-            path_prefix,
-            audio_layout,
-            project_name,
-            review_threshold,
-            include_scratch,
-            master_clips,
+            dry_run,
+            redo,
+        } => scan::run(&project()?, &folder, &scan::Options { dry_run, redo })?,
+        Cmd::Show { file, kind, all } => show::run(&project()?, &file, kind.as_deref(), all)?,
+        Cmd::Annotate {
+            file,
+            kind,
+            value,
+            start,
+            end,
+            source,
+            dry_run,
         } => {
-            let project = project_name.unwrap_or_else(|| default_project_name(&folder));
-            run_emit(
-                &folder,
-                &format,
-                emit::EmitOpts {
-                    project_name: project,
-                    review_threshold,
-                    audio_layout,
-                    path_prefix,
-                    // filled in from the manifest once it is read
-                    root: String::new(),
-                    include_scratch,
-                    master_clips,
-                },
-            )
+            let source = match source {
+                Source::Agent => "agent",
+                Source::Human => "human",
+            };
+            let span = start.zip(end);
+            let correction = Correction {
+                wanted: &file,
+                kind: &kind,
+                json: &value,
+                span,
+                source,
+                dry_run,
+            };
+            annotate::run(&project()?, &correction)?
         }
-    }
-}
-
-fn default_project_name(folder: &Path) -> String {
-    folder
-        .canonicalize()
-        .unwrap_or_else(|_| folder.to_path_buf())
-        .file_name()
-        .map(|n| format!("{} Dailies", n.to_string_lossy()))
-        .unwrap_or_else(|| "Dailies".into())
-}
-
-/// Probe every media candidate, reporting failures rather than swallowing them.
-fn inventory(folder: &Path) -> Result<Vec<Probe>> {
-    let version = ffprobe::check_version()?;
-    eprintln!("using {version}");
-
-    let candidates = io::walk::media_candidates(folder)?;
-    let mut probes = Vec::new();
-    let mut skipped = Vec::new();
-    for p in candidates {
-        match ffprobe::probe(&p) {
-            Ok(pr) => probes.push(pr),
-            Err(e) => skipped.push(format!("{}: {e}", p.display())),
+        Cmd::Undo { run: None, .. } => undo::list(&project()?)?,
+        Cmd::Undo {
+            run: Some(run),
+            dry_run,
+        } => undo::run(&project()?, &run, dry_run)?,
+        Cmd::Fixture { folder, script } => {
+            export::build_fixture(&folder, script.as_deref())?;
+            return Ok(None);
         }
-    }
-    for s in &skipped {
-        eprintln!("  skipped {s}");
-    }
-    if probes.is_empty() {
-        bail!("no probeable media found under {}", folder.display());
-    }
-
-    // Plan §10 — VFR breaks frame-based XML offsets; refuse rather than compensate.
-    let vfr: Vec<&Probe> = probes.iter().filter(|p| p.is_vfr()).collect();
-    if !vfr.is_empty() {
-        for p in &vfr {
-            eprintln!(
-                "  VFR: {} (r_frame_rate {} vs avg_frame_rate {})",
-                p.filename, p.fps, p.avg_fps
-            );
-        }
-        bail!("{} variable-frame-rate file(s) — aborting", vfr.len());
-    }
-
-    Ok(probes)
-}
-
-fn scan(folder: &Path) -> Result<()> {
-    let probes = inventory(folder)?;
-    let cams = probes.iter().filter(|p| p.kind == Kind::Camera).count();
-    let auds = probes.iter().filter(|p| p.kind == Kind::Audio).count();
-    println!("{} camera clip(s), {} audio file(s)", cams, auds);
-    for p in &probes {
-        match p.kind {
-            Kind::Camera => println!(
-                "  CAM  {:<40} {:>8.2}s  {}x{}  {}",
-                p.filename, p.duration, p.width, p.height, p.fps
-            ),
-            Kind::Audio => println!(
-                "  AUD  {:<40} {:>8.2}s  {} ch @ {} Hz",
-                p.filename, p.duration, p.channels, p.sample_rate
-            ),
-        }
-    }
-    Ok(())
-}
-
-fn build_fixture(folder: &Path, script: Option<&Path>) -> Result<()> {
-    let probes = inventory(folder)?;
-
-    let scenes: Vec<String> = match script {
-        Some(p) => std::fs::read_to_string(p)
-            .with_context(|| format!("reading scene list {}", p.display()))?
-            .lines()
-            .map(|l| l.trim().to_string())
-            .filter(|l| !l.is_empty() && !l.starts_with('#'))
-            .collect(),
-        None => {
-            eprintln!("warning: no --script scene list; scene identifiers will be invented");
-            vec![]
+        Cmd::Emit(args) => {
+            run_emit(args)?;
+            return Ok(None);
         }
     };
-
-    let root = folder
-        .canonicalize()
-        .unwrap_or_else(|_| folder.to_path_buf())
-        .to_string_lossy()
-        .into_owned();
-
-    let newest = probes
-        .iter()
-        .filter_map(|p| std::fs::metadata(&p.path).ok())
-        .filter_map(|m| m.modified().ok())
-        .filter_map(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| d.as_secs() as i64)
-        .max()
-        .unwrap_or(0);
-
-    let manifest = fixture::build(&root, &probes, &scenes, newest);
-
-    let dir = folder.join(".secondsticks");
-    std::fs::create_dir_all(&dir)?;
-    let path = dir.join("manifest.json");
-    std::fs::write(&path, serde_json::to_string_pretty(&manifest)? + "\n")?;
-
-    println!(
-        "wrote {} — {} take(s), {} clip(s), {} segment(s), {} wild, {} mos",
-        path.display(),
-        manifest.takes.len(),
-        manifest.clips.len(),
-        manifest.segments.len(),
-        manifest.unmatched.wild.len(),
-        manifest.unmatched.mos.len()
-    );
-    Ok(())
+    Ok(Some(report))
 }
 
-fn run_emit(folder: &Path, format: &str, mut opts: emit::EmitOpts) -> Result<()> {
-    let manifest_path = folder.join(".secondsticks").join("manifest.json");
-    let text = std::fs::read_to_string(&manifest_path).with_context(|| {
-        format!(
-            "reading {} — run `secondsticks fixture` first",
-            manifest_path.display()
-        )
-    })?;
-    let manifest: Manifest = serde_json::from_str(&text)
-        .with_context(|| format!("parsing {}", manifest_path.display()))?;
-
-    opts.root = manifest.root.clone();
-
-    let out = folder.join(".secondsticks").join("out");
-    std::fs::create_dir_all(&out)?;
-
-    let formats: Vec<&str> = format.split(',').map(|s| s.trim()).collect();
-    for f in &formats {
-        match *f {
-            "xmeml" | "xml" => {
-                let p = out.join("dailies.xml");
-                std::fs::write(&p, emit::xmeml::emit(&manifest, &opts))?;
-                println!("wrote {}", p.display());
-            }
-            "csv" => {
-                let p = out.join("metadata.csv");
-                std::fs::write(&p, emit::csv::emit(&manifest))?;
-                println!("wrote {}", p.display());
-            }
-            "xmp" => {
-                let dir = out.join("sidecars");
-                std::fs::create_dir_all(&dir)?;
-                let docs = emit::xmp::emit(&manifest);
-                for (name, body) in &docs {
-                    std::fs::write(dir.join(name), body)?;
-                }
-                println!("wrote {} sidecar(s) to {}", docs.len(), dir.display());
-            }
-            other => bail!("unknown format `{other}` (expected xmeml, csv, or xmp)"),
-        }
-    }
-
-    let review = manifest
-        .takes
-        .iter()
-        .filter(|t| t.confidence < opts.review_threshold)
-        .count();
-    println!(
-        "{} take(s), {} routed to _REVIEW; media root in output: {}",
-        manifest.takes.len(),
-        review,
-        opts.path_prefix.as_deref().unwrap_or(&opts.root)
-    );
-    Ok(())
+fn run_emit(args: EmitArgs) -> Result<()> {
+    let folder: &Path = &args.folder;
+    let project_name = args.project_name;
+    let opts = emit::EmitOpts {
+        project_name: project_name.unwrap_or_else(|| export::default_project_name(folder)),
+        review_threshold: args.review_threshold,
+        audio_layout: args.audio_layout,
+        path_prefix: args.path_prefix,
+        // filled in from the manifest once it is read
+        root: String::new(),
+        include_scratch: args.include_scratch,
+        master_clips: args.master_clips,
+    };
+    export::run_emit(folder, &args.format, opts)
 }

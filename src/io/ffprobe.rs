@@ -76,11 +76,19 @@ pub fn check_version() -> Result<String> {
     }
 }
 
-pub fn probe(path: &Path) -> Result<Probe> {
+/// Names this ffprobe in the database, such as `ffprobe 9.1`.
+pub fn source_name() -> Result<String> {
+    let line = check_version()?;
+    let version = line.split_whitespace().nth(2).unwrap_or("unknown");
+    Ok(format!("ffprobe {version}"))
+}
+
+/// All of ffprobe's output for one file.
+pub fn output(path: &Path) -> Result<Value> {
     let out = Command::new("ffprobe")
         .args([
             "-v",
-            "quiet",
+            "error",
             "-print_format",
             "json",
             "-show_format",
@@ -91,11 +99,18 @@ pub fn probe(path: &Path) -> Result<Probe> {
         .with_context(|| format!("running ffprobe on {}", path.display()))?;
 
     if !out.status.success() {
-        bail!("ffprobe failed on {}", path.display());
+        let reason = String::from_utf8_lossy(&out.stderr);
+        bail!(
+            "ffprobe cannot read it: {}",
+            reason.lines().last().unwrap_or("no reason given")
+        );
     }
+    serde_json::from_slice(&out.stdout)
+        .with_context(|| format!("parsing ffprobe json for {}", path.display()))
+}
 
-    let v: Value = serde_json::from_slice(&out.stdout)
-        .with_context(|| format!("parsing ffprobe json for {}", path.display()))?;
+pub fn probe(path: &Path) -> Result<Probe> {
+    let v = output(path).with_context(|| format!("probing {}", path.display()))?;
 
     let streams = v["streams"].as_array().cloned().unwrap_or_default();
 

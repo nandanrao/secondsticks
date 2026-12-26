@@ -1,0 +1,36 @@
+# Settings for one film. Every command checks this file first; an unknown setting stops it.
+
+film:
+  # The film's name.
+  name: Untitled
+  # Languages spoken in the film, as two-letter codes.
+  languages: [en]
+  # Names and terms that are hard to spell. Helps transcription. Example: [Lupe, Joe]
+  vocabulary: []
+  # Optional: a text file of valid scenes, one per line. Example: scenes.txt
+  scenes:
+
+# How the footage is laid out. `days` needs these. Keep the quotes.
+# A pattern is compared with the end of the folder a file is in:
+#   {day}   the shoot day
+#   {roll}  the camera roll; its first letter names the camera
+#   *       anything within one folder name
+#   **      any number of folders
+folders:
+  # Example: "01_VIDEO/DAY {day}/*/{roll}/CLIP"
+  camera:
+  # Example: "A02_AUDIO/DAY {day}/**"
+  sound:
+
+# Which model does which job. Nothing calls a model yet.
+models:
+  # Speech to text.
+  transcribe: gemini/gemini-helium
+  # Reading text: finding slates in what was said.
+  read: gemini/gemini-helium
+  # Looking at pictures: finding and reading slates, describing clips.
+  look: gemini/gemini-helium
+
+# true: treat a *_Proxy file as the original when its original is not known,
+# for working away from the drive that holds the camera files.
+proxies_as_originals: false

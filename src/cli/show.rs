@@ -1,0 +1,100 @@
+//! `show`: everything known about one file (plan §5.10).
+
+use crate::cli::catalog;
+use crate::cli::report::Report;
+use crate::core::annotation::{current, Annotation, Kind};
+use crate::io::project::Project;
+use crate::io::store::Store;
+use anyhow::{Context, Result};
+use serde_json::{json, Map, Value};
+
+pub fn run(project: &Project, wanted: &str, kind: Option<&str>, all: bool) -> Result<Report> {
+    let kind = kind.map(Kind::parse).transpose()?;
+    let store = Store::open(&project.database)?;
+    let id = catalog::find_file(&store, wanted)?;
+    let files = catalog::load(&store, project)?;
+    let file = files
+        .iter()
+        .find(|f| f.id == id)
+        .context("the file has no location")?;
+
+    let mut shown = Map::new();
+    shown.insert("file".into(), json!(file.id));
+    shown.insert("locations".into(), json!(file.paths));
+    if file.paths.is_empty() {
+        shown.insert("missing_from".into(), json!(file.last_path));
+    }
+    if let [place] = file.places.as_slice() {
+        shown.insert("day".into(), json!(place.day));
+        shown.insert("device".into(), json!(place.device));
+    } else {
+        let days: Vec<&String> = file.places.iter().map(|p| &p.day).collect();
+        shown.insert(
+            "day".into(),
+            if days.is_empty() {
+                Value::Null
+            } else {
+                json!(days)
+            },
+        );
+        shown.insert(
+            "device".into(),
+            json!(file.places.first().map(|p| &p.device)),
+        );
+    }
+    let links = store.proxies()?;
+    let proxies: Vec<&String> = links
+        .iter()
+        .filter(|(_, o)| **o == id)
+        .map(|(p, _)| p)
+        .collect();
+    shown.insert("proxies".into(), json!(proxies));
+    if all {
+        let places = store.location_history()?;
+        let places = places.iter().filter(|e| e.file_id == id);
+        let places = places
+            .map(|e| json!({"path": e.path, "missing": e.missing, "recorded_at": e.recorded_at}));
+        shown.insert("location_history".into(), places.collect());
+    }
+
+    let rows = store.annotations(&id)?;
+    let mut annotations = Map::new();
+    for each in Kind::ALL
+        .into_iter()
+        .filter(|k| kind.is_none_or(|wanted| wanted == *k))
+    {
+        let of_kind: Vec<&Annotation> = rows.iter().filter(|r| r.kind == each).collect();
+        let picked = if all { of_kind } else { current(&of_kind) };
+        // ffprobe's own output runs to pages, so it is printed only when asked for.
+        let in_full = all || kind == Some(Kind::Probe);
+        let mut printed: Vec<Value> = picked.iter().map(|row| print_row(row, in_full)).collect();
+        if all || each.is_per_slate() {
+            if !printed.is_empty() {
+                annotations.insert(each.name().into(), printed.into());
+            }
+        } else if let Some(only) = printed.pop() {
+            annotations.insert(each.name().into(), only);
+        }
+    }
+    shown.insert("annotations".into(), annotations.into());
+
+    let mut report = Report::new("show");
+    report.done = 1;
+    report.say(format!("{:#}", Value::Object(shown.clone())));
+    report.details = shown;
+    Ok(report)
+}
+
+fn print_row(row: &Annotation, in_full: bool) -> Value {
+    let mut value = row.value.clone();
+    if row.kind == Kind::Probe && !in_full {
+        value["ffprobe"] = json!("… (--kind probe shows it)");
+    }
+    let mut printed = json!({"row": row.row, "source": row.source, "saved_at": row.run});
+    if let (Some(start), Some(end)) = (row.start_s, row.end_s) {
+        printed["start_s"] = json!(start);
+        printed["end_s"] = json!(end);
+    }
+    printed["value"] = value;
+    printed
+}
