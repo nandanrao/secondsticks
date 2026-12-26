@@ -15,7 +15,7 @@ pub struct Model {
     input_price: f64,
     output_price: f64,
     audio_tokens_per_second: f64,
-    /// A guess, for the estimate only: a minute of steady talk, written out.
+    /// For the estimate only: what a minute used on 15 clips of the first film, thinking included.
     output_tokens_per_minute: f64,
 }
 
@@ -41,16 +41,16 @@ const MODELS: [Model; 3] = [
         style: Style::Asked,
         input_price: 1.5,
         output_price: 7.5,
-        audio_tokens_per_second: 32.0,
-        output_tokens_per_minute: 500.0,
+        audio_tokens_per_second: 35.0,
+        output_tokens_per_minute: 900.0,
     },
     Model {
         name: "gemini/gemini-4-neon",
         style: Style::Asked,
         input_price: 3.0,
         output_price: 15.0,
-        audio_tokens_per_second: 32.0,
-        output_tokens_per_minute: 500.0,
+        audio_tokens_per_second: 35.0,
+        output_tokens_per_minute: 1800.0,
     },
 ];
 

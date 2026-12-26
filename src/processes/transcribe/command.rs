@@ -133,12 +133,7 @@ fn existing_folder(path: &str) -> Option<std::path::PathBuf> {
 }
 
 fn save(writer: &mut Writer, model: &Model, done: Done, report: &mut Report) -> Result<()> {
-    let seconds = done.job.probe.duration_s;
-    match (&done.result, done.usage) {
-        (_, Some(usage)) => report.cost_usd += model.cost(usage),
-        (Ok(_), None) => report.cost_usd += model.estimate(seconds),
-        (Err(_), None) => {}
-    }
+    report.cost_usd += model.cost(done.usage);
     match done.result {
         Ok(transcript) => {
             let new = NewAnnotation {

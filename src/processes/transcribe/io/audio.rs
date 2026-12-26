@@ -11,9 +11,11 @@ use std::process::Command;
 const LOUDEST_DB: f64 = -1.0;
 /// ffmpeg can say it worked after writing only part of a file (plan §6.6).
 const ONE_FRAME_S: f64 = 1.0 / 24.0;
+/// Never louder than this: nothing was plugged in. Models make up words for such files.
+const SILENT_DB: f64 = -80.0;
 
-/// Mix every track of `source` into one small file in `folder`.
-pub fn small_copy(source: &Path, probe: &Probe, folder: &Path) -> Result<PathBuf> {
+/// Mix every track of `source` into one small file in `folder`. `None` if it is silent from start to end.
+pub fn small_copy(source: &Path, probe: &Probe, folder: &Path) -> Result<Option<PathBuf>> {
     let mixed = folder.join("mixed.wav");
     let small = folder.join("small.flac");
     let said = ffmpeg(
@@ -24,7 +26,8 @@ pub fn small_copy(source: &Path, probe: &Probe, folder: &Path) -> Result<PathBuf
             .args(["-c:a", "pcm_f32le"])
             .arg(&mixed),
     )?;
-    let gain = (LOUDEST_DB - peak_db(&said)?).min(0.0);
+    let peak = peak_db(&said)?;
+    let gain = (LOUDEST_DB - peak).min(0.0);
     ffmpeg(
         Command::new("ffmpeg")
             .args(["-hide_banner", "-nostdin", "-y", "-v", "error", "-i"])
@@ -40,7 +43,7 @@ pub fn small_copy(source: &Path, probe: &Probe, folder: &Path) -> Result<PathBuf
         (length - expected).abs() <= ONE_FRAME_S,
         "its sound is {expected:.3} s long, but only {length:.3} s could be copied; it may be damaged"
     );
-    Ok(small)
+    Ok((peak > SILENT_DB).then_some(small))
 }
 
 /// Every channel added together. Naming them stops ffmpeg from taking six microphones for surround sound,
@@ -141,7 +144,7 @@ mod tests {
         let args = ["-f", "lavfi", "-i", tone, "-c:a", "pcm_f32le"];
         let (path, probe) = make(dir.path(), "loud.wav", &args);
         assert!(loudest(&path) > 17.0);
-        let copy = small_copy(&path, &probe, dir.path()).unwrap();
+        let copy = small_copy(&path, &probe, dir.path()).unwrap().unwrap();
         assert!((loudest(&copy) - LOUDEST_DB).abs() < 0.2);
     }
 
@@ -162,17 +165,17 @@ mod tests {
             let args = ["-f", "lavfi", "-i", &source, "-c:a", "pcm_s24le"];
             let (path, probe) = make(dir.path(), "six.wav", &args);
             assert_eq!(probe.audio[0].channels, 6);
-            let copy = small_copy(&path, &probe, dir.path()).unwrap();
+            let copy = small_copy(&path, &probe, dir.path()).unwrap().unwrap();
             assert!(loudest(&copy) > -7.0, "channel {speaking}");
         }
     }
 
     #[test]
-    fn silence_stays_silent_and_a_short_copy_is_refused() {
+    fn silence_is_not_sent_and_a_short_copy_is_refused() {
         let dir = tempfile::tempdir().unwrap();
         let args = ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono:d=1"];
         let (path, mut probe) = make(dir.path(), "silent.wav", &args);
-        small_copy(&path, &probe, dir.path()).unwrap();
+        assert_eq!(small_copy(&path, &probe, dir.path()).unwrap(), None);
         probe.ffprobe["streams"][0]["duration"] = serde_json::json!("2.0");
         assert!(small_copy(&path, &probe, dir.path()).is_err());
     }

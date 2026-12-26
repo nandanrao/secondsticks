@@ -7,6 +7,7 @@ use crate::processes::transcribe::request::{body, Hints};
 use crate::processes::transcribe::response;
 use crate::utils::annotations::shapes::{Probe, Transcript};
 use anyhow::{anyhow, Result};
+use serde_json::Value;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::sync_channel;
@@ -24,7 +25,7 @@ pub struct Done<'a> {
     pub job: Job<'a>,
     pub result: Result<Transcript>,
     /// Failed answers can cost money too.
-    pub usage: Option<Usage>,
+    pub usage: Usage,
 }
 
 pub struct Asker<'a> {
@@ -75,29 +76,35 @@ fn one(
     job: &Job,
     drive: &Mutex<()>,
     stop: &AtomicBool,
-) -> (Result<Transcript>, Option<Usage>) {
-    let answer = || -> Result<_> {
+) -> (Result<Transcript>, Usage) {
+    let answer = || -> Result<Option<Value>> {
         let folder = tempfile::tempdir()?;
         let small = {
             // A spinning drive is slower reading two files than one after the other.
             let _reading = drive.lock().unwrap_or_else(PoisonError::into_inner);
             small_copy(Path::new(job.path), job.probe, folder.path())?
         };
+        let Some(small) = small else { return Ok(None) };
         let length = job.probe.duration_s;
         let ask = |uri: &str| body(asker.model, uri, length, &asker.hints);
-        asker.gemini.ask(&small, ask).map_err(|error| match error {
+        let answer = asker.gemini.ask(&small, ask).map_err(|error| match error {
             CallError::File(e) => e,
             CallError::Account(e) => {
                 stop.store(true, Ordering::Relaxed);
                 e
             }
-        })
+        })?;
+        Ok(Some(answer))
     };
     match answer() {
-        Ok(answer) => {
+        Ok(Some(answer)) => {
             let transcript = response::transcript(asker.model.style, &answer, job.probe.duration_s);
-            (transcript.map_err(|e| anyhow!(e)), response::usage(&answer))
+            (
+                transcript.map_err(|e| anyhow!(e)),
+                response::usage(&answer).unwrap_or_default(),
+            )
         }
-        Err(error) => (Err(error), None),
+        Ok(None) => (Ok(response::no_speech()), Usage::default()),
+        Err(error) => (Err(error), Usage::default()),
     }
 }

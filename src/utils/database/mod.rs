@@ -14,6 +14,10 @@ use std::time::Duration;
 const SCHEMA: &str = include_str!("schema.sql");
 const SCHEMA_VERSION: i64 = 1;
 
+/// A program being started, such as ffmpeg, holds a copy of our lock for an instant, even after we let go of it.
+const LOCK_TRIES: u32 = 10;
+const LOCK_WAIT: Duration = Duration::from_millis(30);
+
 /// Every table. Undo and the list of runs go through this list, so a new table must be added here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Table {
@@ -188,13 +192,14 @@ fn lock_for(database: &Path) -> Result<File> {
         .write(true)
         .open(&path)
         .with_context(|| format!("opening {}", path.display()))?;
-    match lock.try_lock() {
-        Ok(()) => Ok(lock),
-        Err(TryLockError::WouldBlock) => {
-            bail!("another secondsticks command is writing to this film; try again when it is done")
+    for _ in 0..LOCK_TRIES {
+        match lock.try_lock() {
+            Ok(()) => return Ok(lock),
+            Err(TryLockError::WouldBlock) => std::thread::sleep(LOCK_WAIT),
+            Err(TryLockError::Error(e)) => return Err(e).context("locking the database"),
         }
-        Err(TryLockError::Error(e)) => Err(e).context("locking the database"),
     }
+    bail!("another secondsticks command is writing to this film; try again when it is done")
 }
 
 impl Batch<'_> {

@@ -40,6 +40,21 @@ fn transcribes_each_file_once() {
 }
 
 #[test]
+fn a_silent_file_is_finished_without_being_sent() {
+    let film = Film::new();
+    let path = film.silence("a.wav");
+    film.scan();
+    let report = film.ok(&["transcribe"]);
+    assert_eq!(
+        (&report["done"], &report["cost_usd"]),
+        (&1.into(), &0.0.into())
+    );
+    assert!(film.google.sounds().is_empty());
+    let shown = film.ok(&["show", text(&path), "--kind", "transcript"]);
+    assert_eq!(shown["annotations"]["transcript"]["value"]["text"], "");
+}
+
+#[test]
 fn a_bad_answer_is_reported_and_picked_up_by_the_next_run() {
     let film = Film::new();
     film.sound("a.wav", 300, &[]);

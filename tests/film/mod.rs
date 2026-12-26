@@ -98,6 +98,12 @@ impl Film {
         path
     }
 
+    pub fn silence(&self, name: &str) -> PathBuf {
+        let path = self.path(name);
+        ffmpeg(&["-f", "lavfi", "-i", "anullsrc=d=1"], &[], &path);
+        path
+    }
+
     /// A clip whose frames are not evenly spaced.
     pub fn uneven_clip(&self, name: &str) {
         let picture = "testsrc=size=64x36:rate=24:duration=2,select='lt(n,24)+not(mod(n,3))'";

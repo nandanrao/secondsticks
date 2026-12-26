@@ -708,11 +708,13 @@ matches the original, sends it, and saves the result.
 - Eight files at once, but only one read from the drive at a time.
 - Busy answers are tried again for about a minute. No credit, a refused key, or a limit that does not pass stops the run, since
   every other file would fail too. What is finished is already saved.
+- A file that is silent from start to end is saved as having no speech, and never sent: two of three models made up a
+  word for one.
 - A time that is backwards, or past the end of the file, fails the file: the model made it up.
 - A failed answer is charged for too, and counted in the cost.
 
 **Cost:** the ten development days hold 40 hours of sound (1,090 files). `--dry-run` estimates $8 with `gemini-transcribe-1`,
-$16 with `gemini-helium` and $32 with `gemini-4-neon`. The amount of text is a guess until the test in §6.5.
+$24 with `gemini-helium` and $80 with `gemini-4-neon`.
 
 ### 5.6 `slate find`
 
@@ -1292,6 +1294,18 @@ Compare wrong words by language, slate numbers, words invented over silence, tim
 
 Gemini 4 did better than an older Gemini transcription model on the user's other projects, in less common
 languages. This film is English and Spanish and that model has been replaced, so it needs testing again.
+
+**First result, 26 December 2026:** 15 clips, $0.76 in all. Nobody has corrected the transcripts by ear yet, so this
+counts only spoken slates, checked against the file names, in the 11 clips that have one.
+
+| Model | Scene and take right | Cost per hour of sound |
+|---|---|---|
+| `gemini-transcribe-1` | 6 | $0.14 |
+| `gemini-helium` | 9 | $0.60 |
+| `gemini-4-neon` | 10 | $2.00 |
+
+`gemini-transcribe-1` turned 132A into "1328" and left whole lines out. `gemini-helium` is the choice for now; asked to think
+harder it caught more slates, for nearly twice the price. The clips and results are in `~/secondsticks-dev/model-test/`.
 
 **Slates.** Compare models, and later a local agent, on slates found, slates missed, and scene and take read
 correctly. Also use this to settle frame size and frames per sheet.

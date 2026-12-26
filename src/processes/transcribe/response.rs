@@ -91,6 +91,16 @@ pub fn usage(response: &Value) -> Option<Usage> {
     })
 }
 
+/// For a file that is silent from start to end, which is never sent.
+pub fn no_speech() -> Transcript {
+    Transcript {
+        text: String::new(),
+        segments: vec![],
+        words: None,
+        prompt_version: PROMPT_VERSION,
+    }
+}
+
 pub fn transcript(style: Style, response: &Value, duration_s: f64) -> Result<Transcript, String> {
     let answer = Interaction::deserialize(response)
         .map_err(|e| format!("Gemini's answer has the wrong shape: {e}"))?;
