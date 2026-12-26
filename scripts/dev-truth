@@ -1,0 +1,329 @@
+#!/usr/bin/env python3
+"""Read the answer key out of the Premiere projects and check it by ear, so to speak (plan §6.3).
+
+Every take was synced by hand as one sequence. This lists which files belong together and how they
+line up, then compares each camera and sound pair by matching the sound itself. The result goes to
+pristine/truth/truth.json, never into the repo.
+
+offset_s: how far into the camera clip the sound file starts. Negative means the recorder ran first.
+"""
+
+import argparse
+import json
+import os
+import re
+import statistics
+import subprocess
+import tempfile
+import xml.etree.ElementTree as ET
+from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+from devspace import (
+    DAYS, PRISTINE, PROJECTS, PROXY_DIRS, clip_stem, day_folder, day_in_path, read_project,
+    set_writable,
+)
+
+TICKS = 254016000000  # Premiere's time unit, per second
+TRUTH = PRISTINE / "truth"
+RATE = 8000
+
+
+class Project:
+    """A Premiere project: a flat list of objects that refer to each other by ID."""
+
+    def __init__(self, root: ET.Element):
+        self.root = root
+        self.by_id = {e.get("ObjectID"): e for e in root if e.get("ObjectID")}
+        self.by_uid = {e.get("ObjectUID"): e for e in root if e.get("ObjectUID")}
+        self.parent = {item.get("ObjectURef"): e.get("ObjectUID")
+                       for e in root if e.tag in ("BinProjectItem", "RootProjectItem")
+                       for item in e.iter("Item") if e.get("ObjectUID") and item.get("ObjectURef")}
+
+    def follow(self, ref: ET.Element | None) -> ET.Element | None:
+        if ref is None:
+            return None
+        if ref.get("ObjectRef"):
+            return self.by_id.get(ref.get("ObjectRef"))
+        return self.by_uid.get(ref.get("ObjectURef"))
+
+    def folder(self, uid: str) -> str:
+        names = []
+        above = self.parent.get(uid)
+        while above and self.by_uid[above].tag != "RootProjectItem":
+            names.append(self.by_uid[above].findtext(".//ProjectItem/Name") or "")
+            above = self.parent.get(above)
+        return "/".join(reversed(names))
+
+    def sequence_folders(self) -> dict[str, str]:
+        folders: dict[str, str] = {}
+        for item in self.root.iter("ClipProjectItem"):
+            master = self.follow(item.find("MasterClip"))
+            if master is None:
+                continue
+            for ref in master.iter("Clip"):
+                clip = self.follow(ref)
+                source = self.follow(clip.find(".//Source")) if clip is not None else None
+                if source is not None and source.tag.endswith("SequenceSource"):
+                    sequence = source.find(".//Sequence").get("ObjectURef")
+                    folders.setdefault(sequence, self.folder(item.get("ObjectUID")))
+        return folders
+
+    def timeline(self, sequence: ET.Element) -> list[dict]:
+        """Every media clip on the sequence's tracks."""
+        clips = []
+        for group_ref in sequence.findall("TrackGroups/TrackGroup/Second"):
+            group = self.follow(group_ref)
+            for track_ref in group.findall(".//Tracks/Track"):
+                track = self.follow(track_ref)
+                if track is None:
+                    continue
+                for ref in track.findall(".//ClipItems/TrackItems/TrackItem"):
+                    clip = self.timeline_clip(self.follow(ref))
+                    if clip:
+                        clips.append(clip)
+        return clips
+
+    def timeline_clip(self, item: ET.Element | None) -> dict | None:
+        if item is None or item.tag not in ("VideoClipTrackItem", "AudioClipTrackItem"):
+            return None
+        sub = self.follow(item.find(".//SubClip"))
+        holder = self.follow(sub.find("Clip")) if sub is not None else None
+        clip = holder.find("Clip") if holder is not None else None
+        source = self.follow(clip.find("Source")) if clip is not None else None
+        media = self.follow(source.find(".//MediaSource/Media")) if source is not None else None
+        path = media is not None and (media.findtext("ActualMediaFilePath") or media.findtext("FilePath"))
+        if not path:
+            return None
+        return {
+            "picture": item.tag == "VideoClipTrackItem",
+            "path": path,
+            "start": int(item.findtext(".//TrackItem/Start") or 0),
+            "end": int(item.findtext(".//TrackItem/End") or 0),
+            "in": int(clip.findtext("InPoint") or 0),
+            "media_start": int(media.findtext("Start") or 0),
+        }
+
+
+def sound_type(path: str) -> str:
+    return "lav" if re.search(r"lav|rode|/LAB ", path, re.I) else "recorder"
+
+
+def read_takes(round_no: int) -> list[dict]:
+    project = Project(read_project(PRISTINE / "premiere" / PROJECTS[round_no]))
+    folders = project.sequence_folders()
+    takes = []
+    for sequence in project.root.iter("Sequence"):
+        folder = folders.get(sequence.get("ObjectUID"), "")
+        if folder.startswith("02_"):
+            take = read_take(round_no, sequence, folder, project.timeline(sequence))
+            if take["sounds"]:
+                takes.append(take)
+    return takes
+
+
+def read_take(round_no: int, sequence: ET.Element, folder: str, clips: list[dict]) -> dict:
+    cameras = [c for c in clips if c["picture"]]
+    stems = {clip_stem(c["path"]) for c in cameras}
+    sounds = [c for c in clips if not c["picture"] and clip_stem(c["path"]) not in stems
+              and not re.search(r"\.(mp4|mov|mxf)$", c["path"], re.I)]
+    pairs: dict[tuple, dict] = {}
+    for camera in cameras:
+        for sound in sounds:
+            overlap = min(camera["end"], sound["end"]) - max(camera["start"], sound["start"])
+            if overlap <= 0:
+                continue
+            offset = (camera["in"] - camera["start"]) - (sound["in"] - sound["start"])
+            lined_up = max(camera["start"], sound["start"]) + camera["in"] - camera["start"]
+            pairs.setdefault((camera["path"], sound["path"], offset), {
+                "camera": os.path.basename(camera["path"]),
+                "camera_starts_s": camera["media_start"] / TICKS,
+                "path": sound["path"],
+                "type": sound_type(sound["path"]),
+                "offset_s": round(offset / TICKS, 6),
+                "overlap_from_s": round(lined_up / TICKS, 6),
+                "overlap_s": round(overlap / TICKS, 6),
+            })
+    name = sequence.findtext("Name") or ""
+    parsed = re.match(r"^(.*?)_(\d+)", name)
+    days = Counter(day_in_path(s["path"]) for s in sounds if day_in_path(s["path"]))
+    days = days or Counter(day_in_path(c["path"]) for c in cameras if day_in_path(c["path"]))
+    return {
+        "round": round_no,
+        "day": days.most_common(1)[0][0] if days else None,
+        "name": name,
+        "scene": folder.split("/")[1] if "/" in folder else None,
+        "setup": parsed[1] if parsed else None,
+        "take": int(parsed[2]) if parsed else None,
+        "sounds": list(pairs.values()),
+    }
+
+
+class Media:
+    """Finds the file to listen to: the checked copy if there is one, else the drive."""
+
+    def __init__(self) -> None:
+        manifest = json.loads((PRISTINE / "manifest.json").read_text())
+        self.copies = {entry["source"]: PRISTINE / target for target, entry in manifest.items()
+                       if target.startswith("days/")}
+        self.proxies: dict[tuple[int, str], Path] = {}
+        for round_no, folder in PROXY_DIRS.items():
+            on_drive = folder.glob("*.mov") if folder.is_dir() else []
+            for path in [*on_drive, *(Path(s) for s in self.copies if Path(s).parent == folder)]:
+                self.proxies[round_no, clip_stem(path.name)] = path
+
+    def local(self, path: Path) -> Path | None:
+        found = self.copies.get(str(path), path)
+        return found if found.exists() else None
+
+    def proxy(self, round_no: int, camera: str) -> Path | None:
+        path = self.proxies.get((round_no, clip_stem(camera)))
+        return self.local(path) if path else None
+
+
+def decode(path: Path, start: float, length: float, target: str) -> None:
+    subprocess.run(["ffmpeg", "-v", "error", "-nostdin", "-y", "-ss", f"{start:.6f}", "-t", f"{length:.3f}",
+                    "-i", str(path), "-map", "0:a:0", "-ac", "1", "-ar", str(RATE), "-f", "f32le", target],
+                   check=True)
+
+
+def listen(matcher: str, picture: Path, sound: Path, pair: dict, window: float, slack: float,
+           places: tuple[float, ...]) -> list[dict]:
+    """Compare short stretches. Each result says how far off the hand-made sync is there."""
+    results = []
+    length = min(window, pair["overlap_s"])
+    with tempfile.TemporaryDirectory() as folder:
+        a, b = f"{folder}/a", f"{folder}/b"
+        for place in places:
+            at = pair["overlap_from_s"] + (pair["overlap_s"] - length) * place
+            sound_at = max(0.0, at - pair["offset_s"] - slack)
+            sound_to = at - pair["offset_s"] + length + slack
+            decode(picture, at, length, a)
+            decode(sound, sound_at, sound_to - sound_at, b)
+            found = subprocess.run([matcher, a, b], capture_output=True, text=True)
+            if found.returncode == 3:
+                continue
+            found.check_returncode()
+            lag, strength, lead = map(float, found.stdout.split())
+            measured = at - (sound_at + lag)
+            results.append({"error_s": round(measured - pair["offset_s"], 4),
+                            "strength": strength, "lead": lead})
+    return results
+
+
+def recorder_start(path: Path) -> float | None:
+    """Seconds since midnight on the recorder's own clock."""
+    out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format_tags=creation_time",
+                          "-of", "csv=p=0", str(path)], capture_output=True, text=True, check=True)
+    found = re.match(r"(\d\d):(\d\d):(\d\d)$", out.stdout.strip())
+    return int(found[1]) * 3600 + int(found[2]) * 60 + int(found[3]) if found else None
+
+
+def add_clock_errors(takes: list[dict], media: Media) -> None:
+    """How far each recorder pair is from its day's usual clock difference, when there is one."""
+    by_day: dict[tuple, list[tuple[dict, float]]] = defaultdict(list)
+    for take in takes:
+        for pair in take["sounds"]:
+            pair["clock_error_s"] = None
+            path = media.local(Path(pair["path"])) if pair["type"] == "recorder" else None
+            started = recorder_start(path) if path else None
+            if started is not None:
+                gap = (pair["camera_starts_s"] - started + pair["offset_s"]) % 86400
+                by_day[take["round"], take["day"]].append((pair, gap))
+    for pairs in by_day.values():
+        usual = statistics.median(gap for _, gap in pairs)
+        if sum(abs(gap - usual) <= 3 for _, gap in pairs) >= 0.6 * len(pairs):
+            for pair, gap in pairs:
+                pair["clock_error_s"] = round(gap - usual, 2)
+
+
+def check_pair(matcher: str, take: dict, pair: dict, media: Media) -> None:
+    picture, sound = media.proxy(take["round"], pair["camera"]), media.local(Path(pair["path"]))
+    pair["error_ms"] = None
+    if not picture or not sound:
+        pair["verdict"] = "not checked"
+        return
+    clock = pair["clock_error_s"]
+    places = (0.05, 0.95)
+    near = [r for r in listen(matcher, picture, sound, pair, min(20, pair["overlap_s"] * 0.45), 8, places)
+            if r["strength"] >= 8 and abs(r["error_s"]) < 0.2]
+    wide = []
+    if not near or max(abs(r["error_s"]) for r in near) > 0.084 or abs(clock or 0) > 2:
+        places = (0.0, 1.0) if pair["overlap_s"] > 70 else (0.5,)
+        wide = listen(matcher, picture, sound, pair, 60, 30, places)
+    pair["verdict"] = verdict(near, wide, clock)
+    close = near or [r for r in wide if abs(r["error_s"]) < 0.2]
+    if pair["verdict"] == "confirmed":
+        pair["error_ms"] = round(statistics.mean(r["error_s"] for r in close) * 1000, 1)
+    elif pair["verdict"] == "probably wrong":
+        pair["error_ms"] = round(max(wide, key=lambda r: r["lead"])["error_s"] * 1000, 1)
+
+
+def verdict(near: list[dict], wide: list[dict], clock: float | None) -> str:
+    strong = [r for r in wide if r["strength"] >= 12 and r["lead"] >= 1.3]
+    far = [r for r in strong if abs(r["error_s"]) >= 0.2]
+    clock_agrees = clock is not None and abs(clock) <= 2
+    if near or any(abs(r["error_s"]) < 0.2 for r in strong):
+        return "confirmed"
+    if far and clock is not None and not clock_agrees and any(abs(r["error_s"] + clock) < 1.6 for r in far):
+        return "probably wrong"
+    same_place = len({round(r["error_s"] * 5) for r in far}) == 1
+    if same_place and (len(far) > 1 or far[0]["lead"] >= 1.8) and not (clock_agrees and abs(far[0]["error_s"]) > 3):
+        return "probably wrong"
+    if (len(wide) == 2 and min(r["strength"] for r in wide) >= 12 and min(r["lead"] for r in wide) > 1.05
+            and abs(wide[0]["error_s"] - wide[1]["error_s"]) < 0.1 and abs(wide[0]["error_s"]) > 0.2):
+        return "probably wrong"
+    return "only the clock agrees" if clock_agrees else "not confirmed"
+
+
+def take_verdict(take: dict) -> str:
+    found = [pair["verdict"] for pair in take["sounds"]]
+    if all(v == "confirmed" for v in found):
+        return "confirmed"
+    for answer in ("probably wrong", "not checked"):
+        if answer in found:
+            return answer
+    if "confirmed" in found:
+        return "partly confirmed"
+    return "only the clock agrees" if "only the clock agrees" in found else "not confirmed"
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--ten-days", action="store_true",
+                        help="only the copied days; works with the drives unplugged")
+    args = parser.parse_args()
+
+    takes = [take for round_no in PROJECTS for take in read_takes(round_no)]
+    if args.ten_days:
+        takes = [t for t in takes if (t["round"], t["day"]) in DAYS]
+    media = Media()
+    add_clock_errors(takes, media)
+    with tempfile.TemporaryDirectory() as folder:
+        matcher = f"{folder}/sound_match"
+        subprocess.run(["cc", "-O3", "-o", matcher, str(Path(__file__).with_name("sound_match.c"))], check=True)
+        jobs = [(take, pair) for take in takes for pair in take["sounds"]]
+        with ThreadPoolExecutor(max(1, (os.cpu_count() or 4) - 2)) as pool:
+            list(pool.map(lambda job: check_pair(matcher, job[0], job[1], media), jobs))
+    for take in takes:
+        take["verdict"] = take_verdict(take)
+        take["day_folder"] = day_folder(take["round"], take["day"]) if take["day"] else None
+
+    set_writable(PRISTINE, True)
+    try:
+        TRUTH.mkdir(exist_ok=True)
+        (TRUTH / "truth.json").write_text(json.dumps(takes, indent=1))
+    finally:
+        set_writable(PRISTINE, False)
+
+    print(f"{len(takes)} takes, {len(jobs)} camera and sound pairs")
+    for answer, count in Counter(t["verdict"] for t in takes).most_common():
+        print(f"  {count:>4} {answer}")
+    for take in takes:
+        if take["verdict"] == "probably wrong":
+            print(f"  probably wrong: round {take['round']} day {take['day']} {take['name']}")
+
+
+if __name__ == "__main__":
+    main()

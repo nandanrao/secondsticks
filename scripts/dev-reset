@@ -1,0 +1,30 @@
+#!/usr/bin/env python3
+"""Rebuild ~/secondsticks-dev/run from pristine/. Everything in run/ is thrown away.
+
+Uses instant clones, which take no space until a file is changed.
+"""
+
+import shutil
+import subprocess
+
+from devspace import PRISTINE, RUN, set_writable
+
+PARTS = ["originals", "days", "premiere"]
+
+
+def main() -> None:
+    missing = [part for part in PARTS if not (PRISTINE / part).is_dir()]
+    if missing:
+        raise SystemExit(f"{PRISTINE} has no {', '.join(missing)}; run dev-setup first")
+    if RUN.exists():
+        set_writable(RUN, True)
+        shutil.rmtree(RUN)
+    RUN.mkdir()
+    for part in PARTS:
+        subprocess.run(["/bin/cp", "-c", "-R", "-p", str(PRISTINE / part), str(RUN / part)], check=True)
+    set_writable(RUN, True)
+    print(f"{RUN} rebuilt")
+
+
+if __name__ == "__main__":
+    main()

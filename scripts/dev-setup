@@ -1,0 +1,213 @@
+#!/usr/bin/env python3
+"""Copy part of the film into ~/secondsticks-dev/pristine, check it, and lock it (plan §6.1-6.2).
+
+Only reads from the drives. Safe to stop and run again: files already copied and checked are skipped.
+"""
+
+import argparse
+import fcntl
+import hashlib
+import json
+import os
+import shutil
+import sys
+import time
+from pathlib import Path
+
+from devspace import (
+    DAYS, FOOTAGE, PRISTINE, PROJECT_DIR, PROJECTS, PROXY_DIRS, SOUND_DIRS,
+    clip_stem, day_folder, original_days, read_project, set_writable,
+)
+
+LIMIT_BYTES = 120_000_000_000
+SPARE_BYTES = 20_000_000_000
+CHUNK = 8 * 1024 * 1024
+MANIFEST = PRISTINE / "manifest.json"
+
+# One confirmed take from each day whose originals are on the footage drive: (day, camera clip, sound).
+TAKES = [
+    (19, "A026C002_260925GF", ["BADFEM_92BZ_001"]),
+    (20, "A027C022_260926PJ", ["BADFEM_145A_001"]),
+    (21, "A028C002_260928WQ", ["69A_002_Tr1", "69A_002_Tr2"]),
+    (22, "A029C019_260930MP", ["79B_002_Tr1"]),
+    (23, "A032C012_261003RL", ["BADFEM_54_003"]),
+]
+# Renamed and split-roll clips. Only the A031 pair has sound recorded near it.
+ODD_CLIPS = [
+    "A031C036_261003RZ", "A031C037_261003PO", "A032C027_261003KQ", "A033C006_261004XK",
+    "A033C007_261004JQ", "A033C008_261004OE", "A033C014_261004JJ",
+]
+ODD_CLIP_SOUND = (23, ["BADFEM_15_001", "BADFEM_15_002"])
+# These say scene 24 inside.
+MISLABELLED = [f"DAY2_09:24:26/BADFEM_{name}.WAV" for name in
+               ("61A_001", "61A_002", "61A_003", "61A_004", "61B")]
+# These exist twice on the footage drive.
+DUPLICATED = ["BADFEM_39_001", "BADFEM_39_002", "BADFEM_39_003"]
+
+
+def media_files(root: Path, suffix: str) -> list[Path]:
+    if not root.is_dir():
+        raise SystemExit(f"not found: {root}\nAre both drives connected?")
+    return sorted(p for p in root.rglob("*")
+                  if p.is_file() and p.suffix.lower() == suffix and not p.name.startswith("."))
+
+
+def one(matches: list[Path], what: str) -> Path:
+    if len(matches) != 1:
+        raise SystemExit(f"expected one file for {what}, found {len(matches)}: {matches}")
+    return matches[0]
+
+
+def day_files() -> list[tuple[Path, str]]:
+    """The ten days: each proxy under DAY/CAMERA/roll, and all the sound under DAY/SOUND."""
+    pairs: list[tuple[Path, str]] = []
+    for round_no in PROJECTS:
+        days = original_days(read_project(PRISTINE / "premiere" / PROJECTS[round_no]))
+        proxies = media_files(PROXY_DIRS[round_no], ".mov")
+        unplaced = [p.name for p in proxies if clip_stem(p.name) not in days]
+        if unplaced:
+            print(f"round {round_no}: {len(unplaced)} proxies have no original in the project, "
+                  f"so no day; not copied: {unplaced[0]} …")
+        for day in [d for r, d in DAYS if r == round_no]:
+            folder = f"days/{day_folder(round_no, day)}"
+            pairs += [(p, f"{folder}/CAMERA/{p.name[:4]}/{p.name}")
+                      for p in proxies if days.get(clip_stem(p.name)) == day]
+            source = SOUND_DIRS[round_no] / f"DAY {day}"
+            pairs += [(p, f"{folder}/SOUND/{p.relative_to(source)}")
+                      for p in media_files(source, ".wav")]
+    return pairs
+
+
+def original_files() -> list[tuple[Path, str]]:
+    """A few camera originals, with their sound and proxies, laid out as on the footage drive."""
+    video = {p.stem: p for p in media_files(FOOTAGE / "MEDIA IN/01_VIDEO", ".mp4")}
+    proxies = {clip_stem(p.name): p for p in media_files(PROXY_DIRS[2], ".mov")}
+    sources: list[Path] = []
+    pairs: list[tuple[Path, str]] = []
+
+    clips = [clip for _, clip, _ in TAKES] + ODD_CLIPS
+    for clip in clips:
+        sources.append(video[clip])
+        proxy = proxies[clip.lower()]
+        pairs.append((proxy, f"originals/PROXIES/{proxy.name}"))
+
+    wanted = [(day, name) for day, _, names in TAKES for name in names]
+    wanted += [(ODD_CLIP_SOUND[0], name) for name in ODD_CLIP_SOUND[1]]
+    wanted += [(23, name) for name in DUPLICATED]
+    for day, name in wanted:
+        folder = FOOTAGE / f"MEDIA IN/A02_AUDIO/DAY {day}"
+        sources.append(one([p for p in media_files(folder, ".wav") if p.stem == name], name))
+
+    sound = FOOTAGE / "BADFEMINIST_AUDIO"
+    sources += [sound / name for name in MISLABELLED]
+    sources += [sound / f"DAY7_10_03_26/{name}.WAV" for name in DUPLICATED]
+    return pairs + [(p, f"originals/{p.relative_to(FOOTAGE)}") for p in sources]
+
+
+def sha256_of(path: Path) -> str:
+    """Read back from the disk rather than from memory, or a bad write would go unseen."""
+    digest = hashlib.sha256()
+    with open(path, "rb", buffering=0) as f:
+        fcntl.fcntl(f, fcntl.F_NOCACHE, 1)
+        while chunk := f.read(CHUNK):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def copy_checked(source: Path, target: Path) -> str:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    partial = target.with_name(target.name + ".partial")
+    digest = hashlib.sha256()
+    with open(source, "rb", buffering=0) as src, open(partial, "wb") as dst:
+        while chunk := src.read(CHUNK):
+            digest.update(chunk)
+            dst.write(chunk)
+        dst.flush()
+        os.fsync(dst.fileno())
+    if sha256_of(partial) != digest.hexdigest():
+        partial.unlink()
+        raise SystemExit(f"copy does not match its source: {source}")
+    shutil.copystat(source, partial)
+    partial.chmod(0o444)
+    partial.rename(target)
+    return digest.hexdigest()
+
+
+def load_manifest() -> dict[str, dict]:
+    return json.loads(MANIFEST.read_text()) if MANIFEST.exists() else {}
+
+
+def save_manifest(manifest: dict[str, dict]) -> None:
+    partial = MANIFEST.with_suffix(".partial")
+    partial.write_text(json.dumps(manifest, indent=1, sort_keys=True))
+    partial.replace(MANIFEST)
+
+
+def is_done(manifest: dict[str, dict], source: Path, target: str) -> bool:
+    size = source.stat().st_size
+    copied = PRISTINE / target
+    return (manifest.get(target, {}).get("size") == size
+            and copied.exists() and copied.stat().st_size == size)
+
+
+def copy_all(pairs: list[tuple[Path, str]], manifest: dict[str, dict]) -> None:
+    todo = [(s, t) for s, t in pairs if not is_done(manifest, s, t)]
+    total = sum(s.stat().st_size for s, _ in todo)
+    done, started = 0, time.monotonic()
+    for n, (source, target) in enumerate(todo, 1):
+        digest = copy_checked(source, PRISTINE / target)
+        size = source.stat().st_size
+        manifest[target] = {"source": str(source), "size": size, "sha256": digest}
+        save_manifest(manifest)
+        done += size
+        rate = done / max(time.monotonic() - started, 0.001) / 1e6
+        print(f"[{n}/{len(todo)}] {done / 1e9:.1f}/{total / 1e9:.1f} GB  {rate:.0f} MB/s  {target}",
+              flush=True)
+
+
+def summarise(pairs: list[tuple[Path, str]]) -> int:
+    groups: dict[str, list[int]] = {}
+    for source, target in pairs:
+        parts = target.split("/")
+        group = "/".join(parts[:2]) if parts[0] == "days" else parts[0]
+        groups.setdefault(group, []).append(source.stat().st_size)
+    for name, sizes in sorted(groups.items()):
+        print(f"  {name:<18} {len(sizes):>4} files  {sum(sizes) / 1e9:>6.1f} GB")
+    total = sum(map(sum, groups.values()))
+    print(f"  {'total':<18} {len(pairs):>4} files  {total / 1e9:>6.1f} GB")
+    return total
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--dry-run", action="store_true",
+                        help="list what would be copied (still copies the two small project files)")
+    args = parser.parse_args()
+
+    PRISTINE.mkdir(parents=True, exist_ok=True)
+    set_writable(PRISTINE, True)
+    try:
+        manifest = load_manifest()
+        projects = [(PROJECT_DIR / name, f"premiere/{name}") for name in PROJECTS.values()]
+        copy_all(projects, manifest)
+
+        pairs = projects + day_files() + original_files()
+        targets = [target for _, target in pairs]
+        if len(set(targets)) != len(targets):
+            raise SystemExit("two source files would land on the same path")
+        total = summarise(pairs)
+        if total > LIMIT_BYTES:
+            raise SystemExit(f"over the {LIMIT_BYTES / 1e9:.0f} GB limit; nothing copied")
+        remaining = sum(s.stat().st_size for s, t in pairs if not is_done(manifest, s, t))
+        if remaining + SPARE_BYTES > shutil.disk_usage(PRISTINE).free:
+            raise SystemExit("not enough free disk space; nothing copied")
+        if args.dry_run:
+            return
+        copy_all(pairs, manifest)
+        print("all files copied and checked")
+    finally:
+        set_writable(PRISTINE, False)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
