@@ -24,22 +24,22 @@ fn stem(filename: &str) -> String {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-enum Link {
-    To(String),
+enum Original {
+    Found(String),
     /// Why it was left alone.
-    None(&'static str),
+    NotFound(&'static str),
 }
 
 /// Find the one original with the right name whose picture matches frame for frame.
-fn link(proxy: &Probe, same_name: &[(&str, &Probe)]) -> Link {
+fn find_original(proxy: &Probe, same_name: &[(&str, &Probe)]) -> Original {
     let Some(picture) = &proxy.video else {
-        return Link::None("it has no picture");
+        return Original::NotFound("it has no picture");
     };
     if same_name.is_empty() {
-        return Link::None("no original with this name is known");
+        return Original::NotFound("no original with this name is known");
     }
     if picture.frames.is_none() {
-        return Link::None("its frame count is not known");
+        return Original::NotFound("its frame count is not known");
     }
     let matching: Vec<&str> = same_name
         .iter()
@@ -52,9 +52,9 @@ fn link(proxy: &Probe, same_name: &[(&str, &Probe)]) -> Link {
         .map(|(id, _)| *id)
         .collect();
     match matching.as_slice() {
-        [one] => Link::To(one.to_string()),
-        [] => Link::None("the original's frame count, frame rate or timecode is different"),
-        _ => Link::None("several originals match"),
+        [one] => Original::Found(one.to_string()),
+        [] => Original::NotFound("the original's frame count, frame rate or timecode is different"),
+        _ => Original::NotFound("several originals match"),
     }
 }
 
@@ -64,7 +64,7 @@ fn same_frames(a: &VideoFacts, b: &VideoFacts) -> bool {
 
 /// Which proxies to link, and which to leave alone.
 #[derive(Debug, Default)]
-pub struct Links {
+pub struct Matches {
     /// (proxy, original)
     pub new: Vec<(String, String)>,
     /// (path, reason)
@@ -72,14 +72,14 @@ pub struct Links {
 }
 
 /// Match every `_Proxy` file that has no link yet with the originals known, wherever either is.
-pub fn links(
+pub fn match_proxies(
     current: &[Location],
     history: &[LocationEvent],
     linked: &BTreeMap<String, String>,
     probes: &BTreeMap<String, Probe>,
-) -> Links {
+) -> Matches {
     let originals = originals_by_name(history, linked);
-    let mut links = Links::default();
+    let mut matches = Matches::default();
     let mut seen = HashSet::new();
     for place in current {
         let Some(stem) = original_stem(&place.path) else {
@@ -98,12 +98,12 @@ pub fn links(
             .filter_map(|id| Some((*id, probes.get(*id)?)))
             .filter(|(_, probe)| probe.video.is_some())
             .collect();
-        match link(proxy, &candidates) {
-            Link::To(original) => links.new.push((place.file_id.clone(), original)),
-            Link::None(why) => links.left_alone.push((place.path.clone(), why)),
+        match find_original(proxy, &candidates) {
+            Original::Found(original) => matches.new.push((place.file_id.clone(), original)),
+            Original::NotFound(why) => matches.left_alone.push((place.path.clone(), why)),
         }
     }
-    links
+    matches
 }
 
 /// Every file that is not a proxy, by each name it has ever had.
@@ -180,15 +180,18 @@ mod tests {
             clip(11, "01:00:00:00"),
         );
         assert_eq!(
-            link(&proxy, &[("a", &same), ("b", &other)]),
-            Link::To("a".into())
+            find_original(&proxy, &[("a", &same), ("b", &other)]),
+            Original::Found("a".into())
         );
-        assert!(matches!(link(&proxy, &[("b", &other)]), Link::None(_)));
         assert!(matches!(
-            link(&proxy, &[("a", &same), ("c", &same)]),
-            Link::None(_)
+            find_original(&proxy, &[("b", &other)]),
+            Original::NotFound(_)
         ));
-        assert!(matches!(link(&proxy, &[]), Link::None(_)));
+        assert!(matches!(
+            find_original(&proxy, &[("a", &same), ("c", &same)]),
+            Original::NotFound(_)
+        ));
+        assert!(matches!(find_original(&proxy, &[]), Original::NotFound(_)));
     }
 
     #[test]
@@ -217,12 +220,14 @@ mod tests {
         let probes = ["o", "p", "q"]
             .map(|id| (id.to_string(), clip(10, "01:00:00:00")))
             .into();
-        let found = links(&current, &history, &BTreeMap::new(), &probes);
+        let found = match_proxies(&current, &history, &BTreeMap::new(), &probes);
         assert_eq!(found.new, [("p".to_string(), "o".to_string())]);
         assert_eq!(found.left_alone.len(), 1);
 
         let linked = found.new.into_iter().collect();
-        assert!(links(&current, &history, &linked, &probes).new.is_empty());
+        assert!(match_proxies(&current, &history, &linked, &probes)
+            .new
+            .is_empty());
     }
 
     #[test]

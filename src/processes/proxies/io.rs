@@ -17,20 +17,20 @@ pub fn linked(store: &Store) -> Result<BTreeMap<String, String>> {
 }
 
 /// Link every proxy whose original is known. Returns how many, and the ones left alone.
-pub fn link_all(writer: &mut Writer) -> Result<(usize, Vec<(String, &'static str)>)> {
+pub fn link_new_proxies(writer: &mut Writer) -> Result<(usize, Vec<(String, &'static str)>)> {
     let store = writer.read();
     let probes: BTreeMap<String, Probe> = annotations::latest(store, Kind::Probe)?
         .into_iter()
         .map(|(id, value)| Ok((id, serde_json::from_value(value)?)))
         .collect::<Result<_>>()?;
-    let links = rules::links(
+    let matches = rules::match_proxies(
         &locations::io::current(store)?,
         &locations::io::history(store)?,
         &linked(store)?,
         &probes,
     );
     writer.save(|batch| {
-        links.new.iter().try_for_each(|(proxy, original)| {
+        matches.new.iter().try_for_each(|(proxy, original)| {
             let link = NewAnnotation {
                 file_id: proxy.clone(),
                 kind: Kind::ProxyOf,
@@ -44,7 +44,7 @@ pub fn link_all(writer: &mut Writer) -> Result<(usize, Vec<(String, &'static str
             annotations::add(batch, &link).map(drop)
         })
     })?;
-    Ok((links.new.len(), links.left_alone))
+    Ok((matches.new.len(), matches.left_alone))
 }
 
 #[cfg(test)]

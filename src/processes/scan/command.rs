@@ -119,7 +119,7 @@ pub fn run(project: &Project, folder: &Path, options: &Options) -> Result<Report
     writer.save(|batch| locations::io::mark_missing(batch, &gone))?;
     removed.extend(gone);
 
-    let (linked, mut unlinked) = proxies::io::link_all(&mut writer)?;
+    let (linked, mut unlinked) = proxies::io::link_new_proxies(&mut writer)?;
     unlinked.retain(|(path, _)| Path::new(path).starts_with(&root));
     let changes = changes(&known.places_by_file(), &added, &removed);
 
