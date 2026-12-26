@@ -9,6 +9,8 @@ mod annotate;
 mod days;
 #[path = "../src/processes/describe/end_to_end.rs"]
 mod describe;
+#[path = "../src/processes/export/end_to_end.rs"]
+mod export;
 #[path = "../src/processes/locations/end_to_end.rs"]
 mod locations;
 #[path = "../src/processes/pair/end_to_end.rs"]

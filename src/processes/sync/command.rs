@@ -1,4 +1,4 @@
-//! `sync`: which sound was recorded during which clip, and how they line up (plan §5.9). Free.
+//! `sync`: which sound was recorded during which clip, and how they line up (plan §5.14). Free.
 
 use super::clocks::{by_the_clocks, Corrections, Expected, OneDevice, NEAR_S};
 use super::correlate::Fit;

@@ -23,8 +23,8 @@ use std::path::Path;
 const AT_ONCE: usize = 8;
 /// Tokens for the estimate, measured on the first film.
 const PER_CLIP: Usage = Usage {
-    input_tokens: 1900,
-    output_tokens: 180,
+    input_tokens: 2950,
+    output_tokens: 280,
 };
 
 pub struct Options<'a> {

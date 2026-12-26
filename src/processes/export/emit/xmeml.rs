@@ -81,7 +81,7 @@ impl Logging {
                     t.evidence.join(" + ")
                 }
             ),
-            description: format!("Scene {} Take {}", t.scene, t.take),
+            description: t.description(),
             label: None,
         }
     }
@@ -106,6 +106,8 @@ struct AudioItem {
     end: i64,
     src_in: i64,
     src_out: i64,
+    /// The whole file.
+    file_frames: i64,
 }
 
 /// A master clip to declare in a bin, so the project panel carries the metadata
@@ -130,7 +132,7 @@ pub fn emit(m: &Manifest, opts: &EmitOpts) -> String {
     let mut bins: Vec<(String, Vec<&Take>)> = Vec::new();
     let mut index: HashMap<String, usize> = HashMap::new();
     for t in &m.takes {
-        let bin = if t.confidence < opts.review_threshold {
+        let bin = if t.goes_to_review(opts.review_threshold) {
             REVIEW_BIN.to_string()
         } else {
             format!("Scene {}", t.scene)
@@ -170,7 +172,7 @@ pub fn emit(m: &Manifest, opts: &EmitOpts) -> String {
                         path: c.path.clone(),
                         name: c.filename.clone(),
                         is_video: true,
-                        duration: rate.frames(c.duration).max(1),
+                        duration: rate.frames(c.file_duration).max(1),
                         width: c.width,
                         height: c.height,
                         channels: 0,
@@ -183,13 +185,6 @@ pub fn emit(m: &Manifest, opts: &EmitOpts) -> String {
                     if !seen.insert(s.path.clone()) {
                         continue;
                     }
-                    // A carved file's full length is the furthest segment end.
-                    let full = m
-                        .segments
-                        .iter()
-                        .filter(|o| o.path == s.path)
-                        .map(|o| o.end_seconds())
-                        .fold(0.0f64, f64::max);
                     let rate = default_rate(m, t);
                     let mut logging = Logging::for_take(t);
                     if review {
@@ -199,7 +194,7 @@ pub fn emit(m: &Manifest, opts: &EmitOpts) -> String {
                         path: s.path.clone(),
                         name: s.file.clone(),
                         is_video: false,
-                        duration: rate.frames(full).max(1),
+                        duration: rate.frames(s.file_seconds()).max(1),
                         width: 0,
                         height: 0,
                         channels: s.channels.max(1),
@@ -255,6 +250,7 @@ pub fn emit(m: &Manifest, opts: &EmitOpts) -> String {
                 end: rate.frames(seg.duration()),
                 src_in: rate.frames(seg.start_seconds()),
                 src_out: rate.frames(seg.end_seconds()),
+                file_frames: rate.frames(seg.file_seconds()),
             };
             let dur = item.end.max(1);
             let logging = Logging::wild(&seg.file);
@@ -307,7 +303,7 @@ fn sequence(
     let cams: Vec<_> = t.camera.iter().filter_map(|f| m.clip(f)).collect();
     let rate = default_rate(m, t);
     let mut logging = Logging::for_take(t);
-    if t.confidence < opts.review_threshold {
+    if t.goes_to_review(opts.review_threshold) {
         logging.label = Some(LABEL_REVIEW);
     }
     if t.segments.is_empty() && !t.camera.is_empty() {
@@ -338,6 +334,7 @@ fn sequence(
             end: start + (src_out - src_in),
             src_in,
             src_out,
+            file_frames: rate.frames(seg.file_seconds()),
         });
     }
 
@@ -369,6 +366,8 @@ fn sequence(
     }
     for cam in &cams {
         let frames = rate.frames(cam.duration).max(1);
+        let first = rate.frames(cam.start);
+        let file_frames = rate.frames(cam.file_duration).max(1);
         let (fid, mcid, first_use) = reg.intern(&cam.path);
         x.open("track");
         x.open_attr("clipitem", &[("id", &next_clip_id(clip_seq))]);
@@ -378,14 +377,14 @@ fn sequence(
         rate_el(x, &rate);
         x.leaf_i64("start", 0);
         x.leaf_i64("end", frames);
-        x.leaf_i64("in", 0);
-        x.leaf_i64("out", frames);
+        x.leaf_i64("in", first);
+        x.leaf_i64("out", first + frames);
         if first_use {
             let def = FileDef {
                 id: &fid,
                 name: &cam.filename,
                 path: &cam.path,
-                frames,
+                frames: file_frames,
                 rate: &rate,
             };
             video_file(x, opts, &def, cam.width, cam.height);
@@ -514,7 +513,7 @@ fn audio_media(
                     id: &fid,
                     name: &item.name,
                     path: &item.path,
-                    frames: item.src_out,
+                    frames: item.file_frames,
                     rate,
                 };
                 audio_file(x, opts, &def, item.channels);
@@ -684,6 +683,7 @@ mod tests {
             device: "d1".into(),
             start_sample: start,
             end_sample: end,
+            file_samples: end,
             sample_rate: 48_000,
             channels: ch,
             scene: Some("12A".into()),
@@ -703,9 +703,12 @@ mod tests {
             devices: vec![],
             segments: vec![seg("s1", 0, 48_000 * 60, 2)],
             clips: vec![Clip {
+                id: "A001.mov".into(),
                 filename: "A001.mov".into(),
                 path: "/r/A001.mov".into(),
+                start: 0.0,
                 duration: 60.0,
+                file_duration: 60.0,
                 fps: "24/1".into(),
                 width: 1920,
                 height: 1080,
@@ -715,6 +718,9 @@ mod tests {
                 confidence: 0.96,
             }],
             takes: vec![Take {
+                id: "12A-3".into(),
+                name: None,
+                needs_review: false,
                 scene: "12A".into(),
                 take: 3,
                 camera: vec!["A001.mov".into()],

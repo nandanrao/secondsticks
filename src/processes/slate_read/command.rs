@@ -35,8 +35,8 @@ const AT_ONCE: usize = 8;
 const AROUND_S: f64 = 3.0;
 /// Tokens for the estimate, measured on the first film.
 const SPOKEN: Usage = Usage {
-    input_tokens: 400,
-    output_tokens: 40,
+    input_tokens: 500,
+    output_tokens: 50,
 };
 const SEEN: Usage = Usage {
     input_tokens: 25_000,

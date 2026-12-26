@@ -182,6 +182,15 @@ enum Cmd {
         dry_run: bool,
     },
 
+    /// Write every take to `out`, as a project file for Premiere and a table for Resolve. Free.
+    Export {
+        /// A folder, or one clip. Without it, the whole film.
+        path: Option<String>,
+        /// Where the media is on the editing computer, in place of the folder all the clips here share.
+        #[arg(long)]
+        path_prefix: Option<String>,
+    },
+
     /// Format test harness: probe real media, invent plausible labels, write manifest.json.
     Fixture {
         folder: PathBuf,
@@ -417,6 +426,9 @@ fn run(cmd: Cmd) -> Result<Option<Report>> {
             run: Some(run),
             dry_run,
         } => undo::run(&project()?, &run, dry_run)?,
+        Cmd::Export { path, path_prefix } => {
+            export::run(&project()?, path.as_deref(), path_prefix)?
+        }
         Cmd::Fixture { folder, script } => {
             export::build_fixture(&folder, script.as_deref())?;
             return Ok(None);

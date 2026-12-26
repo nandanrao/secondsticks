@@ -120,6 +120,7 @@ pub fn build(
                 device: device_id(&p.filename),
                 start_sample: (start_s * sr) as u64,
                 end_sample: (end_s * sr) as u64,
+                file_samples: (p.duration * sr) as u64,
                 sample_rate: p.sample_rate.max(1),
                 channels: p.channels.max(1),
                 scene: Some(scene.clone()),
@@ -137,9 +138,12 @@ pub fn build(
 
         for p in group {
             clips.push(Clip {
+                id: p.filename.clone(),
                 filename: p.filename.clone(),
                 path: p.path.to_string_lossy().into_owned(),
+                start: 0.0,
                 duration: p.duration,
+                file_duration: p.duration,
                 fps: p.fps.clone(),
                 width: p.width,
                 height: p.height,
@@ -163,6 +167,9 @@ pub fn build(
         }
 
         takes.push(Take {
+            id: format!("{scene}-{take_num}"),
+            name: None,
+            needs_review: false,
             scene,
             take: take_num,
             camera: group.iter().map(|p| p.filename.clone()).collect(),
@@ -178,9 +185,12 @@ pub fn build(
     let last_scene = scenes.last().cloned().unwrap_or_else(|| "1".into());
     for p in mos {
         clips.push(Clip {
+            id: p.filename.clone(),
             filename: p.filename.clone(),
             path: p.path.to_string_lossy().into_owned(),
+            start: 0.0,
             duration: p.duration,
+            file_duration: p.duration,
             fps: p.fps.clone(),
             width: p.width,
             height: p.height,
@@ -190,6 +200,9 @@ pub fn build(
             confidence: 0.80,
         });
         takes.push(Take {
+            id: format!("{last_scene}-9"),
+            name: None,
+            needs_review: false,
             scene: last_scene.clone(),
             take: 9,
             camera: vec![p.filename.clone()],
@@ -213,6 +226,7 @@ pub fn build(
             device: device_id(&p.filename),
             start_sample: 0,
             end_sample: (p.duration * p.sample_rate.max(1) as f64) as u64,
+            file_samples: (p.duration * p.sample_rate.max(1) as f64) as u64,
             sample_rate: p.sample_rate.max(1),
             channels: p.channels.max(1),
             scene: None,

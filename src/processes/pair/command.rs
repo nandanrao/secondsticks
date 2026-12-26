@@ -1,4 +1,4 @@
-//! `pair`: save what a person or an agent says about a clip and a sound file (plan §5.10).
+//! `pair`: save what a person or an agent says about a clip and a sound file (plan §5.15).
 
 use crate::processes::catalog::file::CatalogFile;
 use crate::processes::catalog::io as catalog;

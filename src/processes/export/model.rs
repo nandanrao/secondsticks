@@ -22,8 +22,8 @@ impl Manifest {
         self.segments.iter().find(|s| s.id == id)
     }
 
-    pub fn clip(&self, filename: &str) -> Option<&Clip> {
-        self.clips.iter().find(|c| c.filename == filename)
+    pub fn clip(&self, id: &str) -> Option<&Clip> {
+        self.clips.iter().find(|c| c.id == id)
     }
 }
 
@@ -53,6 +53,8 @@ pub struct Segment {
     pub device: String,
     pub start_sample: u64,
     pub end_sample: u64,
+    /// The whole file.
+    pub file_samples: u64,
     pub sample_rate: u32,
     pub channels: u16,
     pub scene: Option<String>,
@@ -70,6 +72,10 @@ impl Segment {
         self.end_sample as f64 / self.sample_rate.max(1) as f64
     }
 
+    pub fn file_seconds(&self) -> f64 {
+        self.file_samples as f64 / self.sample_rate.max(1) as f64
+    }
+
     pub fn duration(&self) -> f64 {
         (self.end_seconds() - self.start_seconds()).max(0.0)
     }
@@ -77,9 +83,15 @@ impl Segment {
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct Clip {
+    /// Names this part of this file. Filenames can repeat across cards, and one file can hold several takes.
+    pub id: String,
     pub filename: String,
     pub path: String,
+    /// Where in the file this part starts.
+    pub start: f64,
+    /// How long this part is.
     pub duration: f64,
+    pub file_duration: f64,
     pub fps: String,
     pub width: u32,
     pub height: u32,
@@ -91,9 +103,13 @@ pub struct Clip {
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct Take {
+    /// Different for every take, even if two have the same scene and number.
+    pub id: String,
+    /// What to call it, if it has no scene and take.
+    pub name: Option<String>,
     pub scene: String,
     pub take: u32,
-    /// Camera clip filenames, in angle order (A cam first).
+    /// Camera clip ids, in angle order (A cam first).
     pub camera: Vec<String>,
     /// Segment ids.
     pub segments: Vec<String>,
@@ -102,15 +118,27 @@ pub struct Take {
     pub sync_method: String,
     pub evidence: Vec<String>,
     pub confidence: f64,
+    /// A person should look at it, however sure it seems.
+    pub needs_review: bool,
 }
 
 impl Take {
     pub fn label(&self) -> String {
-        format!("{}_{}", self.scene, self.take)
+        let label = || format!("{}_{}", self.scene, self.take);
+        self.name.clone().unwrap_or_else(label)
+    }
+
+    pub fn description(&self) -> String {
+        let label = || format!("Scene {} Take {}", self.scene, self.take);
+        self.name.clone().unwrap_or_else(label)
     }
 
     pub fn seq_id(&self) -> String {
-        format!("seq-{}-{}", self.scene, self.take)
+        format!("seq-{}", self.id)
+    }
+
+    pub fn goes_to_review(&self, threshold: f64) -> bool {
+        self.needs_review || self.confidence < threshold
     }
 }
 

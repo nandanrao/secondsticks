@@ -1,11 +1,62 @@
-//! The earlier export code's two commands, `fixture` and `emit`, until the export is redesigned (plan §11).
+//! `export` writes the takes; `fixture` and `emit` are the earlier commands (plan §5.17).
 
 use crate::processes::export::model::Manifest;
 use crate::processes::export::probe::{media_candidates, probe, Probe};
-use crate::processes::export::{emit, fixture};
-use crate::utils::ffprobe;
+use crate::processes::export::{emit, fixture, from_takes};
+use crate::processes::takes::io as takes;
+use crate::utils::report::Report;
+use crate::utils::settings::project::Project;
+use crate::utils::{ffprobe, now};
 use anyhow::{bail, Context, Result};
 use std::path::Path;
+
+/// `export`: write every take to `out/`, as a Premiere project file and a table for Resolve. Free.
+pub fn run(project: &Project, path: Option<&str>, path_prefix: Option<String>) -> Result<Report> {
+    let everything = takes::read(project, path)?;
+    let mut paths = everything.filmed.iter().map(|f| f.clip.path());
+    let root = paths.next().map_or(String::new(), |first| {
+        paths.fold(first.to_string(), |a, b| shared(&a, b))
+    });
+    let manifest = from_takes::manifest(&everything, &root, &now::now());
+    let options = emit::EmitOpts {
+        project_name: default_project_name(&project.root),
+        review_threshold: 0.0,
+        audio_layout: emit::AudioLayout::PerChannel,
+        path_prefix,
+        root,
+        include_scratch: false,
+        master_clips: false,
+    };
+    let out = project.root.join("out");
+    std::fs::create_dir_all(&out)?;
+    let xml = out.join("dailies.xml");
+    std::fs::write(&xml, emit::xmeml::emit(&manifest, &options))?;
+    let table = out.join("metadata.csv");
+    std::fs::write(&table, emit::csv::emit(&manifest))?;
+    let json = out.join("manifest.json");
+    std::fs::write(&json, serde_json::to_string_pretty(&manifest)?)?;
+
+    let mut report = Report::new("export");
+    let review = manifest.takes.iter().filter(|t| t.needs_review).count();
+    report.done = manifest.takes.len();
+    report.detail("to_review", review);
+    report.detail("files", [&xml, &table, &json]);
+    report.say(format!(
+        "{} takes, {review} of them in the _REVIEW bin",
+        report.done
+    ));
+    for file in [&xml, &table, &json] {
+        report.say(format!("wrote {}", file.display()));
+    }
+    Ok(report)
+}
+
+/// The folder two paths share.
+fn shared(a: &str, b: &str) -> String {
+    let same = a.split('/').zip(b.split('/')).take_while(|(x, y)| x == y);
+    let same: Vec<&str> = same.map(|(x, _)| x).collect();
+    same.join("/")
+}
 
 pub fn default_project_name(folder: &Path) -> String {
     folder

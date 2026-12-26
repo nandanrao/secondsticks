@@ -23,7 +23,7 @@ const PROCESSES: [(&str, &[&str]); 18] = [
     ("annotate", &["catalog"]),
     ("init", &[]),
     ("undo", &[]),
-    ("export", &[]),
+    ("export", &["catalog", "sync", "takes"]),
 ];
 
 /// The parts of `utils` that touch the world. In a process, the file's name says so.

@@ -12,8 +12,11 @@ pub fn emit(m: &Manifest) -> Vec<(String, String)> {
     let mut meta: BTreeMap<String, (String, u32, f64)> = BTreeMap::new();
 
     for t in &m.takes {
-        for cam in &t.camera {
-            meta.insert(cam.clone(), (t.scene.clone(), t.take, t.confidence));
+        for cam in t.camera.iter().filter_map(|id| m.clip(id)) {
+            meta.insert(
+                cam.filename.clone(),
+                (t.scene.clone(), t.take, t.confidence),
+            );
         }
         for id in &t.segments {
             if let Some(seg) = m.segment(id) {

@@ -14,7 +14,7 @@ pub fn emit(m: &Manifest) -> String {
     let mut rows: BTreeMap<String, Vec<String>> = BTreeMap::new();
 
     for t in &m.takes {
-        let shot = format!("{}_{}", t.scene, t.take);
+        let shot = t.label();
         let comments = format!(
             "conf {:.2}; sync {}; {}",
             t.confidence,
@@ -26,7 +26,9 @@ pub fn emit(m: &Manifest) -> String {
             }
         );
 
-        for (i, cam) in t.camera.iter().enumerate() {
+        let cameras = t.camera.iter().filter_map(|id| m.clip(id));
+        for (i, cam) in cameras.enumerate() {
+            let cam = &cam.filename;
             rows.insert(
                 cam.clone(),
                 vec![
@@ -34,7 +36,7 @@ pub fn emit(m: &Manifest) -> String {
                     t.scene.clone(),
                     shot.clone(),
                     t.take.to_string(),
-                    format!("Scene {} Take {}", t.scene, t.take),
+                    t.description(),
                     comments.clone(),
                     String::new(),
                     format!("{}", (b'A' + i as u8) as char),
@@ -53,7 +55,7 @@ pub fn emit(m: &Manifest) -> String {
                     t.scene.clone(),
                     shot.clone(),
                     t.take.to_string(),
-                    format!("Scene {} Take {}", t.scene, t.take),
+                    t.description(),
                     comments.clone(),
                     String::new(),
                     String::new(),
