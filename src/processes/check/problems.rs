@@ -1,5 +1,11 @@
 //! What is wrong with the catalog, worked out fresh each time (plan §5.9).
 
+#![deny(
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    clippy::disallowed_macros
+)]
+
 use crate::processes::catalog::file::CatalogFile;
 use crate::processes::proxies::rules::Role;
 use crate::utils::settings::folders::Place;

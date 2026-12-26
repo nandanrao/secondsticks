@@ -2,7 +2,7 @@
 
 use crate::utils::database::Store;
 use crate::utils::settings::folders::Layout;
-use crate::utils::settings::{self, Settings};
+use crate::utils::settings::yaml::{self, Settings};
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use std::path::{Path, PathBuf};
 
@@ -25,9 +25,9 @@ impl Project {
             )
         })?;
         let path = root.join(SETTINGS);
-        let yaml = std::fs::read_to_string(&path)
+        let text = std::fs::read_to_string(&path)
             .with_context(|| format!("reading {}", path.display()))?;
-        let settings = settings::parse(&yaml).map_err(|e| anyhow!("{}: {e}", path.display()))?;
+        let settings = yaml::parse(&text).map_err(|e| anyhow!("{}: {e}", path.display()))?;
         if let Some(scenes) = &settings.film.scenes {
             let list = root.join(scenes);
             ensure!(
@@ -60,7 +60,7 @@ impl Project {
             "{} is not empty; start a film in a new folder",
             folder.display()
         );
-        std::fs::write(folder.join(SETTINGS), settings::TEMPLATE)?;
+        std::fs::write(folder.join(SETTINGS), yaml::TEMPLATE)?;
         Store::create(&folder.join(DATABASE))
     }
 }
@@ -105,10 +105,10 @@ mod tests {
         let dir = TempDir::new().unwrap();
         Project::create(dir.path()).unwrap();
         let path = dir.path().join(SETTINGS);
-        let yaml = std::fs::read_to_string(&path)
+        let text = std::fs::read_to_string(&path)
             .unwrap()
             .replace("  scenes:", "  scenes: scenes.txt");
-        std::fs::write(&path, yaml).unwrap();
+        std::fs::write(&path, text).unwrap();
         let error = Project::find(dir.path()).err().unwrap().to_string();
         assert!(error.contains("scenes.txt"), "{error}");
     }

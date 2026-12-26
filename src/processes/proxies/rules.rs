@@ -1,5 +1,11 @@
 //! Which file is a proxy of which, and what each file counts as.
 
+#![deny(
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    clippy::disallowed_macros
+)]
+
 use crate::processes::locations::{Location, LocationEvent};
 use crate::utils::annotations::shapes::{Probe, VideoFacts};
 use std::collections::{BTreeMap, BTreeSet, HashSet};

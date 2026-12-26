@@ -1,5 +1,11 @@
 //! What a correction keeps of the answer it corrects (plan §5.11).
 
+#![deny(
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    clippy::disallowed_macros
+)]
+
 use crate::utils::annotations::Annotation;
 use serde_json::Value;
 

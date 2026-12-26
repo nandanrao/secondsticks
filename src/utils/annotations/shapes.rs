@@ -1,5 +1,11 @@
 //! The shape of each kind's value (plan §5).
 
+#![deny(
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    clippy::disallowed_macros
+)]
+
 use super::{Kind, ShapeError};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

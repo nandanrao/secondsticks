@@ -1,5 +1,11 @@
 //! Folder patterns: which shoot day and roll a file belongs to, from where it is (plan §5.3).
 
+#![deny(
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    clippy::disallowed_macros
+)]
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Pattern {
     parts: Vec<Part>,

@@ -1,5 +1,11 @@
 //! What a run was, for the list a person picks from (plan §5.12).
 
+#![deny(
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    clippy::disallowed_macros
+)]
+
 use crate::utils::annotations::is_correction_source;
 use crate::utils::database::runs::RunSummary;
 use std::collections::BTreeMap;

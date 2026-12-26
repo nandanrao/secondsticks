@@ -2,6 +2,12 @@
 //!
 //! What ffprobe does not report stays empty. Nothing is guessed.
 
+#![deny(
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    clippy::disallowed_macros
+)]
+
 use crate::utils::annotations::shapes::{AudioFacts, MediaType, Probe, SceneTake, VideoFacts};
 use serde_json::Value;
 

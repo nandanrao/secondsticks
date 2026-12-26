@@ -1,5 +1,11 @@
 //! Putting each file's current answers together.
 
+#![deny(
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    clippy::disallowed_macros
+)]
+
 use crate::processes::locations::{Location, LocationEvent};
 use crate::processes::proxies::rules::{original_stem, role, Role};
 use crate::utils::annotations::shapes::Probe;

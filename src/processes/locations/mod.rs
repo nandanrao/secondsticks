@@ -3,6 +3,12 @@
 //! `changes` works out what happened between two scans; `io` keeps the `locations` table. `scan` is the
 //! only command that adds to it.
 
+#![deny(
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    clippy::disallowed_macros
+)]
+
 pub mod changes;
 pub mod io;
 

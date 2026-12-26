@@ -1,5 +1,11 @@
 //! Which file a person means.
 
+#![deny(
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    clippy::disallowed_macros
+)]
+
 use crate::processes::locations::{Location, LocationEvent};
 use anyhow::{bail, ensure, Result};
 use std::collections::BTreeSet;

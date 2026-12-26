@@ -2,6 +2,12 @@
 //!
 //! SQLite does not check JSON, so everything stored or read passes through [`Kind::check`].
 
+#![deny(
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    clippy::disallowed_macros
+)]
+
 pub mod io;
 pub mod shapes;
 

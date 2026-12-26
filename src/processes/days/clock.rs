@@ -3,6 +3,12 @@
 //! Camera and recorder are usually started within seconds of each other. So for the right offset, many
 //! recordings line up with a clip; for a wrong one, only a few do by chance.
 
+#![deny(
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    clippy::disallowed_macros
+)]
+
 use crate::processes::proxies::rules::Role;
 use crate::utils::annotations::shapes::Probe;
 use crate::utils::facts::rational;
