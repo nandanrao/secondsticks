@@ -21,7 +21,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from devspace import (
-    DAYS, PRISTINE, PROJECTS, PROXY_DIRS, clip_stem, day_folder, day_in_path, read_project,
+    DAYS, PRISTINE, PROJECTS, PROXY_DIRS, SOUND_DIRS, clip_stem, day_folder, day_in_path, read_project,
     set_writable,
 )
 
@@ -177,6 +177,12 @@ class Media:
         found = self.copies.get(str(path), path)
         return found if found.exists() else None
 
+    def sound(self, round_no: int, path: str) -> Path | None:
+        """The project remembers round 2 day 1 on an older drive; the editing drive has the same folders."""
+        day = path.find("/DAY ")
+        elsewhere = SOUND_DIRS[round_no] / path[day + 1:]
+        return self.local(Path(path)) or (self.local(elsewhere) if day >= 0 else None)
+
     def proxy(self, round_no: int, camera: str) -> Path | None:
         path = self.proxies.get((round_no, clip_stem(camera)))
         return self.local(path) if path else None
@@ -226,7 +232,7 @@ def add_clock_errors(takes: list[dict], media: Media) -> None:
     for take in takes:
         for pair in take["sounds"]:
             pair["clock_error_s"] = None
-            path = media.local(Path(pair["path"])) if pair["type"] == "recorder" else None
+            path = media.sound(take["round"], pair["path"]) if pair["type"] == "recorder" else None
             started = recorder_start(path) if path else None
             if started is not None:
                 gap = (pair["camera_starts_s"] - started + pair["offset_s"]) % 86400
@@ -239,7 +245,7 @@ def add_clock_errors(takes: list[dict], media: Media) -> None:
 
 
 def check_pair(matcher: str, take: dict, pair: dict, media: Media) -> None:
-    picture, sound = media.proxy(take["round"], pair["camera"]), media.local(Path(pair["path"]))
+    picture, sound = media.proxy(take["round"], pair["camera"]), media.sound(take["round"], pair["path"])
     pair["error_ms"] = None
     if not picture or not sound:
         pair["verdict"] = "not checked"
