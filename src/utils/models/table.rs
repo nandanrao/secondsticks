@@ -1,4 +1,4 @@
-//! The models that can transcribe, and what they cost (plan §4.1).
+//! The models, what each can do and what it costs (plan §4).
 
 #![deny(
     clippy::disallowed_methods,
@@ -25,6 +25,16 @@ pub enum Style {
     Transcriber,
     /// Asked with a prompt: gives the time of each phrase.
     Asked,
+}
+
+/// What a model is wanted for, as in the settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Job {
+    Transcribe,
+    /// Reading text.
+    Read,
+    /// Looking at pictures.
+    Look,
 }
 
 const MODELS: [Model; 3] = [
@@ -63,11 +73,16 @@ pub struct Usage {
 
 impl Model {
     /// A model with no known price is refused, since its cost could not be shown first.
-    pub fn named(name: &str) -> Result<&'static Model, String> {
-        MODELS.iter().find(|m| m.name == name).ok_or_else(|| {
-            let known = MODELS.each_ref().map(|m| m.name).join(", ");
-            format!("no model {name} for transcribing; use one of: {known}")
-        })
+    pub fn named(name: &str, job: Job) -> Result<&'static Model, String> {
+        let can = |m: &&Model| job == Job::Transcribe || m.style == Style::Asked;
+        MODELS
+            .iter()
+            .filter(can)
+            .find(|m| m.name == name)
+            .ok_or_else(|| {
+                let known: Vec<&str> = MODELS.iter().filter(can).map(|m| m.name).collect();
+                format!("no model {name} for this; use one of: {}", known.join(", "))
+            })
     }
 
     /// The name Google uses.
@@ -81,7 +96,7 @@ impl Model {
         dollars / 1e6
     }
 
-    pub fn estimate(&self, seconds: f64) -> f64 {
+    pub fn estimate_sound(&self, seconds: f64) -> f64 {
         self.cost(Usage {
             input_tokens: (seconds * self.audio_tokens_per_second) as u64,
             output_tokens: (seconds / 60.0 * self.output_tokens_per_minute) as u64,
@@ -95,14 +110,19 @@ mod tests {
 
     #[test]
     fn an_hour_costs_about_what_google_says() {
-        let model = Model::named("gemini/gemini-transcribe-1").unwrap();
-        let hour = model.estimate(3600.0);
+        let model = Model::named("gemini/gemini-transcribe-1", Job::Transcribe).unwrap();
+        let hour = model.estimate_sound(3600.0);
         assert!((0.18..0.20).contains(&hour), "{hour}");
     }
 
     #[test]
     fn an_unknown_model_is_refused_with_the_ones_there_are() {
-        let error = Model::named("gemini/other").unwrap_err();
+        let error = Model::named("gemini/other", Job::Transcribe).unwrap_err();
         assert!(error.contains("gemini/gemini-helium"), "{error}");
+    }
+
+    #[test]
+    fn a_transcriber_cannot_look_at_pictures() {
+        assert!(Model::named("gemini/gemini-transcribe-1", Job::Look).is_err());
     }
 }

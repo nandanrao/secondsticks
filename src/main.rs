@@ -7,8 +7,10 @@ use crate::processes::export::{command as export, emit};
 use crate::processes::init::command as init;
 use crate::processes::scan::command as scan;
 use crate::processes::show::command as show;
+use crate::processes::slate_find::command as slate_find;
 use crate::processes::transcribe::command as transcribe;
 use crate::processes::undo::command as undo;
+use crate::utils::annotations::Way;
 use crate::utils::report::{Failure, Report};
 use crate::utils::settings::project::Project;
 use anyhow::Result;
@@ -68,6 +70,10 @@ enum Cmd {
         redo: bool,
     },
 
+    /// Find slates and read them. Sends text and small pictures to Google, and costs money.
+    #[command(subcommand)]
+    Slate(Slate),
+
     /// Print everything known about one file.
     Show {
         /// A path, the end of one, or the start of a file ID.
@@ -120,6 +126,45 @@ enum Cmd {
 
     /// Render manifest.json to importable files.
     Emit(EmitArgs),
+}
+
+#[derive(Subcommand)]
+enum Slate {
+    /// Find where every slate is, in what was said and in the picture.
+    Find(Paid),
+}
+
+#[derive(Args)]
+struct Paid {
+    /// A folder, or one file. Without it, the whole film.
+    path: Option<String>,
+    /// Only one way of looking. Without it, both.
+    #[arg(long, value_enum)]
+    by: Option<By>,
+    /// Instead of the one in the settings, such as gemini/gemini-4-neon.
+    #[arg(long)]
+    model: Option<String>,
+    /// Show about what it would cost. Sends nothing.
+    #[arg(long)]
+    dry_run: bool,
+    /// Do files again that this model has already done.
+    #[arg(long)]
+    redo: bool,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum By {
+    Sound,
+    Picture,
+}
+
+impl By {
+    fn way(self) -> Way {
+        match self {
+            By::Sound => Way::Sound,
+            By::Picture => Way::Picture,
+        }
+    }
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -203,6 +248,16 @@ fn run(cmd: Cmd) -> Result<Option<Report>> {
             };
             transcribe::run(&project()?, &options)?
         }
+        Cmd::Slate(Slate::Find(paid)) => slate_find::run(
+            &project()?,
+            &slate_find::Options {
+                path: paid.path.as_deref(),
+                by: paid.by.map(By::way),
+                model: paid.model.as_deref(),
+                dry_run: paid.dry_run,
+                redo: paid.redo,
+            },
+        )?,
         Cmd::Show { file, kind, all } => show::run(&project()?, &file, kind.as_deref(), all)?,
         Cmd::Annotate {
             file,

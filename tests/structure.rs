@@ -5,14 +5,15 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 /// Each process, and the others it may use. Those must come earlier, so there are no circles.
-const PROCESSES: [(&str, &[&str]); 11] = [
+const PROCESSES: [(&str, &[&str]); 12] = [
     ("locations", &[]),
     ("proxies", &["locations"]),
     ("catalog", &["locations", "proxies"]),
     ("scan", &["locations", "proxies"]),
     ("days", &["catalog", "proxies"]),
     ("show", &["catalog", "locations", "proxies"]),
-    ("transcribe", &["catalog", "proxies"]),
+    ("transcribe", &["catalog"]),
+    ("slate_find", &["catalog"]),
     ("annotate", &["catalog"]),
     ("init", &[]),
     ("undo", &[]),
@@ -20,26 +21,36 @@ const PROCESSES: [(&str, &[&str]); 11] = [
 ];
 
 /// The parts of `utils` that touch the world. In a process, the file's name says so.
-const UTILS_IO: [&str; 7] = [
+const UTILS_IO: [&str; 12] = [
     "utils/annotations/io.rs",
     "utils/database/",
     "utils/ffprobe.rs",
     "utils/fingerprint.rs",
+    "utils/models/asker.rs",
+    "utils/models/gemini.rs",
+    "utils/models/key.rs",
+    "utils/models/workers.rs",
     "utils/now.rs",
+    "utils/pictures/frames.rs",
     "utils/report.rs",
     "utils/settings/project.rs",
 ];
 
 /// Shows that a file uses one that does IO.
-const IO_NAMES: [&str; 15] = [
+const IO_NAMES: [&str; 20] = [
     "io",
     "command",
     "database",
+    "asker",
     "ffprobe",
     "fingerprint",
+    "frames",
+    "gemini",
+    "key",
     "now",
     "report",
     "project",
+    "workers",
     "Store",
     "Writer",
     "Batch",
@@ -84,13 +95,13 @@ impl Source {
         let code: String = code
             .lines()
             .filter(|l| !l.trim_start().starts_with("//"))
-            .flat_map(|l| [l, "\n"])
+            .flat_map(|l| ["\n", l.trim_start()])
             .collect();
-        let starts = ["use ", "crate::", "super::"];
+        let starts = ["\nuse ", "crate::", "super::"];
         starts
             .iter()
             .flat_map(|start| {
-                let ends: &[char] = if *start == "use " {
+                let ends: &[char] = if *start == "\nuse " {
                     &[';']
                 } else {
                     &[';', '(', ')', '<', '>', ' ', '\n']

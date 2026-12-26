@@ -38,6 +38,21 @@ pub fn of_file(store: &Store, file_id: &str) -> Result<Vec<Annotation>> {
     )
 }
 
+/// Every row of a kind, by file, oldest first.
+pub fn of_kind(store: &Store, kind: Kind) -> Result<BTreeMap<String, Vec<Annotation>>> {
+    let rows: Vec<(String, Annotation)> = store.query(
+        "SELECT id, kind, source, start_s, end_s, value, created_at, file_id
+         FROM annotations WHERE kind = ?1 ORDER BY id",
+        &[&kind.name()],
+        |r| Ok((r.get(7)?, read_annotation(r)?)),
+    )?;
+    let mut files: BTreeMap<String, Vec<Annotation>> = BTreeMap::new();
+    for (file, row) in rows {
+        files.entry(file).or_default().push(row);
+    }
+    Ok(files)
+}
+
 /// The latest row of a kind for every file that has one.
 pub fn latest(store: &Store, kind: Kind) -> Result<BTreeMap<String, Value>> {
     store.query(

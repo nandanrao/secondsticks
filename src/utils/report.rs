@@ -11,6 +11,16 @@ pub struct Failure {
     pub error: String,
 }
 
+impl Failure {
+    pub fn of(file: &str, path: &str, error: &anyhow::Error) -> Failure {
+        Failure {
+            file: Some(file.into()),
+            path: Some(path.into()),
+            error: format!("{error:#}"),
+        }
+    }
+}
+
 /// The result of a command. `text` is for people; everything else is for `--json`.
 #[derive(Debug, Default)]
 pub struct Report {
@@ -40,6 +50,31 @@ impl Report {
 
     pub fn say(&mut self, line: impl Into<String>) {
         self.text.push(line.into());
+    }
+
+    /// A line now and then during a long paid run.
+    pub fn progress(&self, total: usize, spent: f64) {
+        let finished = self.done + self.failed.len();
+        if finished.is_multiple_of(25) {
+            eprintln!("{finished}/{total} files, ${spent:.2}");
+        }
+    }
+
+    /// `not_tried`: files left when the account was refused.
+    pub fn finish_paid(&mut self, did: &str, spent: f64, not_tried: usize) {
+        self.cost_usd = spent;
+        self.detail("not_tried", not_tried);
+        self.say(format!(
+            "{} {did}, {} already done, {} failed, ${spent:.2}",
+            self.done,
+            self.skipped,
+            self.failed.len()
+        ));
+        if not_tried > 0 {
+            self.say(format!(
+                "STOPPED EARLY, because Google refused the account: {not_tried} files not tried"
+            ));
+        }
     }
 
     pub fn exit_code(&self) -> u8 {

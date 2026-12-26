@@ -22,15 +22,19 @@ pub struct Google {
     state: Arc<Mutex<State>>,
 }
 
-/// An answer in the shape `gemini-helium` is asked for.
-pub fn said(text: &str) -> Value {
-    let segments = json!({"segments": [
-        {"start": "00:00.1", "end": "00:00.9", "speaker": "1", "text": text}]});
+/// An answer whose text is `json`. It costs a dollar and a half.
+pub fn answered(json: &Value) -> Value {
     json!({
         "status": "completed",
-        "steps": [{"type": "model_output", "content": [{"type": "text", "text": segments.to_string()}]}],
+        "steps": [{"type": "model_output", "content": [{"type": "text", "text": json.to_string()}]}],
         "usage": {"total_input_tokens": 1_000_000, "total_output_tokens": 0, "total_thought_tokens": 0},
     })
+}
+
+/// One phrase, as a transcript.
+pub fn said(text: &str) -> Value {
+    answered(&json!({"segments": [
+        {"start": "00:00.1", "end": "00:00.9", "speaker": "1", "text": text}]}))
 }
 
 impl Google {

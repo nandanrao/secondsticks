@@ -6,7 +6,8 @@
     clippy::disallowed_macros
 )]
 
-use super::models::{Model, Style};
+use crate::utils::models::question::{question, text};
+use crate::utils::models::table::{Model, Style};
 use serde_json::{json, Value};
 
 /// Saved with every transcript. Raise it when anything asked here changes.
@@ -22,7 +23,6 @@ pub struct Hints<'a> {
     pub vocabulary: &'a [String],
 }
 
-/// Google keeps a request for up to 55 days unless `store` is false.
 pub fn body(model: &Model, audio_uri: &str, duration_s: f64, hints: &Hints) -> Value {
     let audio = json!({"type": "audio", "uri": audio_uri, "mime_type": "audio/flac"});
     match model.style {
@@ -42,13 +42,7 @@ pub fn body(model: &Model, audio_uri: &str, duration_s: f64, hints: &Hints) -> V
                 }},
             })
         }
-        Style::Asked => json!({
-            "model": model.id(),
-            "store": false,
-            "input": [{"type": "text", "text": prompt(hints)}, audio],
-            "generation_config": {"thinking_level": "low"},
-            "response_format": {"type": "text", "mime_type": "application/json", "schema": schema()},
-        }),
+        Style::Asked => question(model, vec![text(prompt(hints)), audio], schema()),
     }
 }
 
@@ -99,6 +93,7 @@ fn schema() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::utils::models::table::Job;
 
     fn asked(model: &str, duration_s: f64) -> Value {
         let (languages, vocabulary) = (["en".to_string(), "es".into()], ["Ana".to_string()]);
@@ -106,7 +101,12 @@ mod tests {
             languages: &languages,
             vocabulary: &vocabulary,
         };
-        body(Model::named(model).unwrap(), "files/x", duration_s, &hints)
+        body(
+            Model::named(model, Job::Transcribe).unwrap(),
+            "files/x",
+            duration_s,
+            &hints,
+        )
     }
 
     #[test]

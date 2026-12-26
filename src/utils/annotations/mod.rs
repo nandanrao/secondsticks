@@ -127,11 +127,53 @@ pub struct Annotation {
     pub run: String,
 }
 
+/// The two ways of looking for a slate and reading it. They are two questions, so an answer to one never replaces
+/// an answer to the other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Way {
+    Sound,
+    Picture,
+}
+
+impl Way {
+    pub fn name(self) -> &'static str {
+        match self {
+            Way::Sound => "sound",
+            Way::Picture => "picture",
+        }
+    }
+
+    /// The source of an answer found this way.
+    pub fn source(self, model: &str) -> String {
+        format!("{}:{model}", self.name())
+    }
+}
+
 impl Annotation {
+    /// `None` for a person's or an agent's answer, which is about the slate itself.
+    pub fn way(&self) -> Option<Way> {
+        let (way, _) = self.source.split_once(':')?;
+        [Way::Sound, Way::Picture]
+            .into_iter()
+            .find(|w| w.name() == way)
+    }
+
     fn overlaps(&self, other: &Annotation) -> bool {
         match (self.start_s, self.end_s, other.start_s, other.end_s) {
             (Some(a), Some(b), Some(c), Some(d)) => a <= d && c <= b,
             _ => true,
+        }
+    }
+
+    /// Whether this row, from a later run, replaces an older one.
+    fn replaces(&self, older: &Annotation) -> bool {
+        match (self.way(), older.way()) {
+            // A search covers the whole file, so it replaces all that the same kind of search found before.
+            (Some(new), Some(old)) if self.kind == Kind::SlateFound => new == old,
+            (Some(new), Some(old)) => new == old && self.overlaps(older),
+            // That a search found nothing does not mean a person was wrong.
+            (Some(_), None) if self.start_s.is_none() => false,
+            _ => self.overlaps(older),
         }
     }
 }
@@ -139,12 +181,12 @@ impl Annotation {
 /// The current answer for one file and kind, given all its rows, oldest first.
 ///
 /// Usually the newest row. A file can hold several slates, so there it is every row that no later run has
-/// covered: a row replaces older ones about the same stretch of time.
+/// replaced.
 pub fn current<'a>(rows: &[&'a Annotation]) -> Vec<&'a Annotation> {
-    let is_covered = |row: &Annotation| rows.iter().any(|r| r.run > row.run && r.overlaps(row));
+    let is_replaced = |row: &Annotation| rows.iter().any(|r| r.run > row.run && r.replaces(row));
     match rows.last() {
         Some(last) if last.kind.is_per_slate() => {
-            rows.iter().copied().filter(|r| !is_covered(r)).collect()
+            rows.iter().copied().filter(|r| !is_replaced(r)).collect()
         }
         last => last.into_iter().copied().collect(),
     }
@@ -243,7 +285,7 @@ mod tests {
         assert_eq!(
             ids(&rows),
             [3, 5],
-            "it does not matter who gave the older one"
+            "the newest answer about a slate counts, even over a person's"
         );
     }
 
@@ -255,5 +297,33 @@ mod tests {
             row(3, "b", "human", None, json!({})),
         ];
         assert_eq!(ids(&rows), [3]);
+    }
+
+    #[test]
+    fn the_two_ways_of_searching_do_not_replace_each_other() {
+        let find = |id, run, source, at| Annotation {
+            kind: Kind::SlateFound,
+            ..row(id, run, source, at, json!({}))
+        };
+        let rows = [
+            find(1, "a", "picture:m", Some((5.0, 8.0))),
+            find(2, "b", "sound:m", None),
+            find(3, "c", "human", Some((60.0, 63.0))),
+            find(4, "d", "sound:m", Some((5.0, 8.0))),
+            find(5, "e", "picture:m", None),
+            find(6, "f", "human", None),
+        ];
+        assert_eq!(ids(&rows[..2]), [1, 2], "one saw it, the other heard none");
+        assert_eq!(
+            ids(&rows[..4]),
+            [1, 3, 4],
+            "searching again replaces that search"
+        );
+        assert_eq!(
+            ids(&rows[..5]),
+            [3, 4, 5],
+            "a person's find outlives a search"
+        );
+        assert_eq!(ids(&rows), [6], "a person's none is about the whole file");
     }
 }

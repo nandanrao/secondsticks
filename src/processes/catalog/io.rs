@@ -2,6 +2,7 @@
 
 use super::file::{assemble, CatalogFile, Known};
 use super::find::find;
+use super::select::Wanted;
 use crate::processes::{locations, proxies};
 use crate::utils::annotations::{io as annotations, Kind};
 use crate::utils::database::Store;
@@ -33,4 +34,25 @@ pub fn find_file(store: &Store, wanted: &str) -> Result<String> {
         &current,
         &locations::io::history(store)?,
     )
+}
+
+/// What `path` means: a folder, one file, or without it the whole film.
+pub fn wanted(store: &Store, path: Option<&str>) -> Result<Wanted> {
+    let Some(path) = path else {
+        return Ok(Wanted::WholeFilm);
+    };
+    let folder = std::path::Path::new(path);
+    if folder.is_dir() {
+        return Ok(Wanted::Folder(folder.canonicalize()?));
+    }
+    Ok(Wanted::File(find_file(store, path)?))
+}
+
+/// Each original's proxy, if it is here now.
+pub fn proxy_paths(store: &Store) -> Result<std::collections::BTreeMap<String, String>> {
+    let sql = "SELECT p.original_id, l.path FROM proxies p
+               JOIN current_locations l ON l.file_id = p.proxy_id";
+    let all: Vec<(String, String)> = store.query(sql, &[], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    let here = |(_, path): &(String, String)| std::path::Path::new(path).is_file();
+    Ok(all.into_iter().filter(here).collect())
 }

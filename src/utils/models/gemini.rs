@@ -1,6 +1,6 @@
-//! Talking to Gemini: send a file, ask about it, and delete it again.
+//! Talking to Gemini.
 
-use anyhow::{anyhow, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use reqwest::blocking::{Client, RequestBuilder, Response};
 use reqwest::header::HeaderValue;
 use reqwest::StatusCode;
@@ -21,13 +21,10 @@ pub struct Gemini {
     key: HeaderValue,
 }
 
-/// Why a call failed.
-#[derive(Debug)]
-pub enum CallError {
-    /// Every other file would fail too: no credit, a refused key, or a limit that does not pass.
-    Account(anyhow::Error),
-    File(anyhow::Error),
-}
+/// Every other question would fail too: no credit, a refused key, or a limit that does not pass.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub struct AccountRefused(String);
 
 #[derive(Debug, PartialEq)]
 enum Verdict {
@@ -60,21 +57,17 @@ impl Gemini {
     /// Whether the key works and the model exists. Free.
     pub fn check(&self, model: &str) -> Result<()> {
         let request = || self.client.get(self.url(&format!("v1beta/models/{model}")));
-        match self.send(request) {
-            Ok(_) => Ok(()),
-            Err(CallError::Account(e) | CallError::File(e)) => {
-                Err(e.context(format!("cannot use {model}")))
-            }
-        }
+        self.send(request)
+            .map(drop)
+            .with_context(|| format!("cannot use {model}"))
     }
 
-    /// Send `audio`, then ask what `body` makes of its address.
-    pub fn ask(&self, audio: &Path, body: impl Fn(&str) -> Value) -> Result<Value, CallError> {
-        let file = self.upload(audio)?;
-        let answer = self.ask_about(&file, body);
+    /// Send `sound` to Google's file store, ask what `body` makes of its address, and delete it again.
+    pub fn ask_about(&self, sound: &Path, body: impl Fn(&str) -> Value) -> Result<Value> {
+        let file = self.upload(sound)?;
+        let answer = self.when_ready(&file).and_then(|uri| self.ask(&body(&uri)));
         let name = file["name"].as_str().unwrap_or_default();
-        let deleted = self.send(|| self.client.delete(self.url(&format!("v1beta/{name}"))));
-        if let Err(CallError::Account(e) | CallError::File(e)) = deleted {
+        if let Err(e) = self.send(|| self.client.delete(self.url(&format!("v1beta/{name}")))) {
             eprintln!(
                 "could not delete {name} from Google, which deletes it after 48 hours: {e:#}"
             );
@@ -82,17 +75,13 @@ impl Gemini {
         answer
     }
 
-    fn ask_about(&self, file: &Value, body: impl Fn(&str) -> Value) -> Result<Value, CallError> {
-        let uri = self.when_ready(file)?;
+    pub fn ask(&self, body: &Value) -> Result<Value> {
         let url = self.url("v1beta/interactions");
-        let body = body(&uri);
-        json_of(self.send(|| self.client.post(&url).json(&body))?)
+        json_of(self.send(|| self.client.post(&url).json(body))?)
     }
 
-    fn upload(&self, audio: &Path) -> Result<Value, CallError> {
-        let bytes = std::fs::read(audio)
-            .with_context(|| format!("reading {}", audio.display()))
-            .map_err(CallError::File)?;
+    fn upload(&self, audio: &Path) -> Result<Value> {
+        let bytes = std::fs::read(audio).with_context(|| format!("reading {}", audio.display()))?;
         let started = self.send(|| {
             self.client
                 .post(self.url("upload/v1beta/files"))
@@ -106,9 +95,7 @@ impl Gemini {
             .headers()
             .get("x-goog-upload-url")
             .and_then(|url| url.to_str().ok())
-            .ok_or_else(|| {
-                CallError::File(anyhow!("Google gave no address to send the sound to"))
-            })?;
+            .context("Google gave no address to send the sound to")?;
         let sent = self.send(|| {
             self.client
                 .post(address)
@@ -121,7 +108,7 @@ impl Gemini {
     }
 
     /// A file cannot be used until Google has looked at it. Usually it is ready at once.
-    fn when_ready(&self, file: &Value) -> Result<String, CallError> {
+    fn when_ready(&self, file: &Value) -> Result<String> {
         let mut file = file.clone();
         for wait in WAITS {
             let uri = file["uri"].as_str().map(str::to_string);
@@ -133,9 +120,7 @@ impl Gemini {
             let name = file["name"].as_str().unwrap_or_default().to_string();
             file = json_of(self.send(|| self.client.get(self.url(&format!("v1beta/{name}"))))?)?;
         }
-        Err(CallError::File(anyhow!(
-            "Google could not take the sound: {file}"
-        )))
+        bail!("Google could not take the sound: {file}")
     }
 
     fn url(&self, path: &str) -> String {
@@ -143,7 +128,7 @@ impl Gemini {
     }
 
     /// Tries again only where the request was not carried out, so nothing is paid for twice.
-    fn send(&self, request: impl Fn() -> RequestBuilder) -> Result<Response, CallError> {
+    fn send(&self, request: impl Fn() -> RequestBuilder) -> Result<Response> {
         let mut waits = WAITS.iter();
         loop {
             let result = request().header("x-goog-api-key", self.key.clone()).send();
@@ -160,18 +145,19 @@ impl Gemini {
             };
             match (verdict, waits.next()) {
                 (Verdict::TryAgain, Some(wait)) => std::thread::sleep(Duration::from_secs(*wait)),
-                (Verdict::StopEverything, _) => return Err(CallError::Account(error)),
-                (Verdict::TryAgain, None) if limited => return Err(CallError::Account(error)),
-                _ => return Err(CallError::File(error)),
+                (Verdict::StopEverything, _) => bail!(AccountRefused(format!("{error:#}"))),
+                (Verdict::TryAgain, None) if limited => bail!(AccountRefused(format!("{error:#}"))),
+                _ => return Err(error),
             }
         }
     }
 }
 
-fn json_of(response: Response) -> Result<Value, CallError> {
+fn json_of(response: Response) -> Result<Value> {
     response
         .json()
-        .map_err(|e| CallError::File(anyhow!(e.without_url()).context("reading Gemini's answer")))
+        .map_err(|e| e.without_url())
+        .context("reading Gemini's answer")
 }
 
 fn reason(response: Response) -> anyhow::Error {

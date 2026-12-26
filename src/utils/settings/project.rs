@@ -10,6 +10,7 @@ const DATABASE: &str = "secondsticks.db";
 const SETTINGS: &str = "secondsticks.yaml";
 
 pub struct Project {
+    pub root: PathBuf,
     pub database: PathBuf,
     pub settings: Settings,
     pub layout: Layout,
@@ -41,6 +42,7 @@ impl Project {
         let layout = Layout::parse(folders.camera.as_deref(), folders.sound.as_deref())
             .map_err(|e| anyhow!("{}: {e}", path.display()))?;
         Ok(Project {
+            root: root.to_path_buf(),
             database: root.join(DATABASE),
             settings,
             layout,

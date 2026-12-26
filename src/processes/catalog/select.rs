@@ -1,4 +1,4 @@
-//! Which files to transcribe.
+//! Which files a command works on.
 
 #![deny(
     clippy::disallowed_methods,
@@ -6,16 +6,26 @@
     clippy::disallowed_macros
 )]
 
-use crate::processes::catalog::file::CatalogFile;
+use super::file::CatalogFile;
 use crate::processes::proxies::rules::Role;
 use std::collections::HashSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// What the person asked for.
-pub enum Wanted<'a> {
+#[derive(Debug, PartialEq)]
+pub enum Wanted {
     WholeFilm,
-    Folder(&'a Path),
-    File(&'a str),
+    Folder(PathBuf),
+    /// Its ID.
+    File(String),
+}
+
+/// What a file must have to be of any use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Need {
+    Sound,
+    Picture,
+    Either,
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -24,16 +34,17 @@ pub struct Selection<'a> {
     pub already_done: usize,
 }
 
-/// Files with sound that are where they should be. Proxies are skipped: their originals hold the same sound.
+/// Files that have what is needed and are where they should be. Proxies are skipped: their originals show and hold the same.
 pub fn select<'a>(
     files: &'a [CatalogFile],
     wanted: &Wanted,
+    need: Need,
     done: &HashSet<String>,
 ) -> Result<Selection<'a>, String> {
     let mut selection = Selection::default();
     let mut reasons = Vec::new();
     for file in files.iter().filter(|f| is_wanted(f, wanted)) {
-        match reason_to_skip(file) {
+        match reason_to_skip(file, need) {
             Some(reason) => reasons.push(reason),
             None if done.contains(&file.id) => selection.already_done += 1,
             None => selection.to_do.push(file),
@@ -41,7 +52,7 @@ pub fn select<'a>(
     }
     let nothing = selection.to_do.is_empty() && selection.already_done == 0;
     match (wanted, reasons.first()) {
-        (Wanted::File(_), Some(reason)) => Err(format!("it cannot be transcribed: {reason}")),
+        (Wanted::File(_), Some(reason)) => Err(format!("nothing can be done with it: {reason}")),
         (Wanted::Folder(folder), None) if nothing => Err(format!(
             "the catalog has no files in {}; scan it first",
             folder.display()
@@ -58,13 +69,16 @@ fn is_wanted(file: &CatalogFile, wanted: &Wanted) -> bool {
     }
 }
 
-fn reason_to_skip(file: &CatalogFile) -> Option<&'static str> {
+fn reason_to_skip(file: &CatalogFile, need: Need) -> Option<&'static str> {
     match &file.probe {
         _ if file.role == Role::Proxy => Some("it is a proxy; use its original"),
         _ if file.paths.is_empty() => Some("it is missing"),
         None => Some("its details are not known; scan it again"),
-        Some(probe) if probe.audio.is_empty() => Some("it has no sound"),
-        Some(_) => None,
+        Some(probe) => match need {
+            Need::Sound if probe.audio.is_empty() => Some("it has no sound"),
+            Need::Picture if probe.video.is_none() => Some("it has no picture"),
+            Need::Sound | Need::Picture | Need::Either => None,
+        },
     }
 }
 
@@ -109,7 +123,12 @@ mod tests {
 
     fn ids(wanted: Wanted) -> Result<(Vec<String>, usize), String> {
         let film = film();
-        let selection = select(&film, &wanted, &HashSet::from(["done".to_string()]))?;
+        let selection = select(
+            &film,
+            &wanted,
+            Need::Sound,
+            &HashSet::from(["done".to_string()]),
+        )?;
         let ids = selection.to_do.iter().map(|f| f.id.clone()).collect();
         Ok((ids, selection.already_done))
     }
@@ -118,7 +137,7 @@ mod tests {
     fn takes_files_with_sound_that_are_not_done() {
         let expected = Ok((vec!["sound".to_string()], 1));
         assert_eq!(ids(Wanted::WholeFilm), expected);
-        assert_eq!(ids(Wanted::Folder(Path::new("/m/2"))), Ok((vec![], 1)));
+        assert_eq!(ids(Wanted::Folder("/m/2".into())), Ok((vec![], 1)));
     }
 
     #[test]
@@ -128,9 +147,9 @@ mod tests {
             ("silent", "no sound"),
             ("missing", "missing"),
         ] {
-            let error = ids(Wanted::File(id)).unwrap_err();
+            let error = ids(Wanted::File(id.into())).unwrap_err();
             assert!(error.contains(reason), "{error}");
         }
-        assert!(ids(Wanted::Folder(Path::new("/m/9"))).is_err());
+        assert!(ids(Wanted::Folder("/m/9".into())).is_err());
     }
 }

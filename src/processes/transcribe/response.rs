@@ -6,44 +6,17 @@
     clippy::disallowed_macros
 )]
 
-use super::models::{Style, Usage};
 use super::phrases::{check_times, clock_time, group, TimedWord};
 use super::request::PROMPT_VERSION;
 use crate::utils::annotations::shapes::{Phrase, Transcript, Word};
+use crate::utils::models::answer::{self, Content};
+use crate::utils::models::table::Style;
 use serde::Deserialize;
 use serde_json::Value;
-
-#[derive(Debug, Deserialize)]
-struct Interaction {
-    status: String,
-    #[serde(default)]
-    steps: Vec<Step>,
-    usage: Option<Tokens>,
-    #[serde(default)]
-    errors: Vec<Fault>,
-}
-
-#[derive(Debug, Deserialize)]
-struct Step {
-    #[serde(rename = "type")]
-    kind: String,
-    #[serde(default)]
-    content: Vec<Content>,
-}
-
-#[derive(Debug, Deserialize)]
-struct Content {
-    #[serde(default)]
-    text: String,
-    #[serde(default)]
-    annotations: Vec<Note>,
-}
 
 /// Google leaves out a number that is 0.
 #[derive(Debug, Deserialize)]
 struct Note {
-    #[serde(rename = "type")]
-    kind: String,
     start_offset: Option<String>,
     end_offset: Option<String>,
     speaker: Option<String>,
@@ -51,22 +24,6 @@ struct Note {
     start_index: usize,
     #[serde(default)]
     end_index: usize,
-}
-
-#[derive(Debug, Deserialize)]
-struct Tokens {
-    #[serde(default)]
-    total_input_tokens: u64,
-    #[serde(default)]
-    total_output_tokens: u64,
-    #[serde(default)]
-    total_thought_tokens: u64,
-}
-
-#[derive(Debug, Deserialize)]
-struct Fault {
-    #[serde(default)]
-    message: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -82,15 +39,6 @@ struct Segment {
     text: String,
 }
 
-/// What was used, if it says. A failed answer is charged for too.
-pub fn usage(response: &Value) -> Option<Usage> {
-    let tokens = Tokens::deserialize(response.get("usage")?).ok()?;
-    Some(Usage {
-        input_tokens: tokens.total_input_tokens,
-        output_tokens: tokens.total_output_tokens + tokens.total_thought_tokens,
-    })
-}
-
 /// For a file that is silent from start to end, which is never sent.
 pub fn no_speech() -> Transcript {
     Transcript {
@@ -102,28 +50,9 @@ pub fn no_speech() -> Transcript {
 }
 
 pub fn transcript(style: Style, response: &Value, duration_s: f64) -> Result<Transcript, String> {
-    let answer = Interaction::deserialize(response)
-        .map_err(|e| format!("Gemini's answer has the wrong shape: {e}"))?;
-    if answer.status != "completed" {
-        let why: Vec<&str> = answer.errors.iter().map(|e| e.message.as_str()).collect();
-        return Err(format!(
-            "Gemini did not finish: {} {}",
-            answer.status,
-            why.join("; ")
-        ));
-    }
-    if answer.usage.is_none() {
-        return Err("Gemini's answer does not say what it used".into());
-    }
-    let output: Vec<Content> = answer
-        .steps
-        .into_iter()
-        .filter(|s| s.kind == "model_output")
-        .flat_map(|s| s.content)
-        .collect();
     let transcript = match style {
-        Style::Transcriber => from_words(&output)?,
-        Style::Asked => from_segments(&output)?,
+        Style::Transcriber => from_words(&answer::output(response)?)?,
+        Style::Asked => from_segments(answer::json(response)?)?,
     };
     let phrases = transcript.segments.iter().map(|p| (p.start, p.end));
     let words = transcript.words.iter().flatten().map(|w| (w.start, w.end));
@@ -137,7 +66,7 @@ fn from_words(output: &[Content]) -> Result<Transcript, String> {
         let timed = content
             .annotations
             .iter()
-            .filter(|n| n.kind == "word_info")
+            .filter(|note| note["type"] == "word_info")
             .map(timed_word)
             .collect::<Result<Vec<_>, _>>()?;
         if timed.is_empty() {
@@ -161,7 +90,8 @@ fn from_words(output: &[Content]) -> Result<Transcript, String> {
     })
 }
 
-fn timed_word(note: &Note) -> Result<TimedWord, String> {
+fn timed_word(note: &Value) -> Result<TimedWord, String> {
+    let note = Note::deserialize(note).map_err(|e| format!("a word has the wrong shape: {e}"))?;
     Ok(TimedWord {
         start: offset(note.start_offset.as_deref())?,
         end: offset(note.end_offset.as_deref())?,
@@ -178,10 +108,7 @@ fn offset(text: Option<&str>) -> Result<f64, String> {
         .ok_or_else(|| format!("`{text}` is not a time such as 1.200s"))
 }
 
-fn from_segments(output: &[Content]) -> Result<Transcript, String> {
-    let text: String = output.iter().map(|c| c.text.as_str()).collect();
-    let answer: Answer = serde_json::from_str(&text)
-        .map_err(|e| format!("the model did not answer in the shape asked for: {e}"))?;
+fn from_segments(answer: Answer) -> Result<Transcript, String> {
     let segments = answer
         .segments
         .into_iter()
@@ -237,8 +164,6 @@ mod tests {
         assert_eq!(transcript.text, "Take one. Mark.");
         assert_eq!(transcript.segments.len(), 2);
         assert_eq!(transcript.words.unwrap()[1].text, "one.");
-        let used = usage(&answer).unwrap();
-        assert_eq!((used.input_tokens, used.output_tokens), (100, 25));
     }
 
     #[test]

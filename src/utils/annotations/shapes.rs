@@ -106,12 +106,15 @@ pub struct Word {
     pub text: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct SlateFound {
-    none: Option<bool>,
-    words: Option<String>,
-    frames: Option<Vec<u64>>,
+pub struct SlateFound {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub none: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub words: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub frames: Option<Vec<u64>>,
 }
 
 impl SlateFound {

@@ -98,6 +98,26 @@ impl Film {
         path
     }
 
+    pub fn clip_with_sound(&self, name: &str, frames: u32) -> PathBuf {
+        let path = self.path(name);
+        let frames = frames.to_string();
+        let args = [
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=size=64x36:rate=24",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=300",
+            "-frames:v",
+            &frames,
+            "-shortest",
+        ];
+        ffmpeg(&args, &[], &path);
+        path
+    }
+
     pub fn silence(&self, name: &str) -> PathBuf {
         let path = self.path(name);
         ffmpeg(&["-f", "lavfi", "-i", "anullsrc=d=1"], &[], &path);

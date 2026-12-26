@@ -12,5 +12,6 @@ pub mod locations;
 pub mod proxies;
 pub mod scan;
 pub mod show;
+pub mod slate_find;
 pub mod transcribe;
 pub mod undo;
