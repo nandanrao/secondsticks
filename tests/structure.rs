@@ -5,13 +5,14 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 /// Each process, and the others it may use. Those must come earlier, so there are no circles.
-const PROCESSES: [(&str, &[&str]); 10] = [
+const PROCESSES: [(&str, &[&str]); 11] = [
     ("locations", &[]),
     ("proxies", &["locations"]),
     ("catalog", &["locations", "proxies"]),
     ("scan", &["locations", "proxies"]),
     ("days", &["catalog", "proxies"]),
     ("show", &["catalog", "locations", "proxies"]),
+    ("transcribe", &["catalog", "proxies"]),
     ("annotate", &["catalog"]),
     ("init", &[]),
     ("undo", &[]),
@@ -30,7 +31,7 @@ const UTILS_IO: [&str; 7] = [
 ];
 
 /// Shows that a file uses one that does IO.
-const IO_NAMES: [&str; 13] = [
+const IO_NAMES: [&str; 15] = [
     "io",
     "command",
     "database",
@@ -43,6 +44,8 @@ const IO_NAMES: [&str; 13] = [
     "Writer",
     "Batch",
     "rusqlite",
+    "reqwest",
+    "tempfile",
     "Project",
 ];
 

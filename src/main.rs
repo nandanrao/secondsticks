@@ -7,6 +7,7 @@ use crate::processes::export::{command as export, emit};
 use crate::processes::init::command as init;
 use crate::processes::scan::command as scan;
 use crate::processes::show::command as show;
+use crate::processes::transcribe::command as transcribe;
 use crate::processes::undo::command as undo;
 use crate::utils::report::{Failure, Report};
 use crate::utils::settings::project::Project;
@@ -50,6 +51,21 @@ enum Cmd {
         /// Show the result, and save nothing.
         #[arg(long)]
         dry_run: bool,
+    },
+
+    /// Write out the speech in every file with sound. Sends the sound to Google, and costs money.
+    Transcribe {
+        /// A folder, or one file. Without it, the whole film.
+        path: Option<String>,
+        /// Instead of the one in the settings, such as gemini/gemini-transcribe-1.
+        #[arg(long)]
+        model: Option<String>,
+        /// Show what would be sent and about what it would cost. Sends nothing.
+        #[arg(long)]
+        dry_run: bool,
+        /// Do files again that this model has already done.
+        #[arg(long)]
+        redo: bool,
     },
 
     /// Print everything known about one file.
@@ -173,6 +189,20 @@ fn run(cmd: Cmd) -> Result<Option<Report>> {
             redo,
         } => scan::run(&project()?, &folder, &scan::Options { dry_run, redo })?,
         Cmd::Days { dry_run } => days::run(&project()?, dry_run)?,
+        Cmd::Transcribe {
+            path,
+            model,
+            dry_run,
+            redo,
+        } => {
+            let options = transcribe::Options {
+                path: path.as_deref(),
+                model: model.as_deref(),
+                dry_run,
+                redo,
+            };
+            transcribe::run(&project()?, &options)?
+        }
         Cmd::Show { file, kind, all } => show::run(&project()?, &file, kind.as_deref(), all)?,
         Cmd::Annotate {
             file,

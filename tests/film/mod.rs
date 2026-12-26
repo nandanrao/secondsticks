@@ -1,5 +1,8 @@
 //! A film to test on, made of small generated media (plan §6.6).
 
+pub mod google;
+
+use google::Google;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fs;
@@ -11,6 +14,8 @@ pub struct Film {
     _dir: TempDir,
     pub project: PathBuf,
     pub media: PathBuf,
+    pub google: Google,
+    pub key: String,
 }
 
 pub type Rows = BTreeMap<&'static str, Vec<String>>;
@@ -22,6 +27,8 @@ impl Film {
         let film = Film {
             project: root.join("film"),
             media: root.join("media"),
+            google: Google::start(),
+            key: "test-key".into(),
             _dir: dir,
         };
         fs::create_dir(&film.project).unwrap();
@@ -45,6 +52,8 @@ impl Film {
             .arg("--json")
             .args(args)
             .current_dir(&self.project)
+            .env("SECONDSTICKS_GEMINI_URL", &self.google.address)
+            .env("GEMINI_API_KEY", &self.key)
             .output()
             .unwrap()
     }

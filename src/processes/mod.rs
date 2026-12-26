@@ -12,4 +12,5 @@ pub mod locations;
 pub mod proxies;
 pub mod scan;
 pub mod show;
+pub mod transcribe;
 pub mod undo;

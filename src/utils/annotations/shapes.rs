@@ -80,30 +80,30 @@ pub struct ProxyOf {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Transcript {
-    text: String,
-    segments: Vec<Phrase>,
+pub struct Transcript {
+    pub text: String,
+    pub segments: Vec<Phrase>,
     #[serde(deserialize_with = "Option::deserialize")]
-    words: Option<Vec<Word>>,
-    prompt_version: u32,
+    pub words: Option<Vec<Word>>,
+    pub prompt_version: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Phrase {
-    start: f64,
-    end: f64,
+pub struct Phrase {
+    pub start: f64,
+    pub end: f64,
     #[serde(deserialize_with = "Option::deserialize")]
-    speaker: Option<String>,
-    text: String,
+    pub speaker: Option<String>,
+    pub text: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Word {
-    start: f64,
-    end: f64,
-    text: String,
+pub struct Word {
+    pub start: f64,
+    pub end: f64,
+    pub text: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

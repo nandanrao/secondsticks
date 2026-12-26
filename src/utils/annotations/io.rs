@@ -22,6 +22,12 @@ pub fn files_with(store: &Store, kind: Kind) -> Result<HashSet<String>> {
     store.query(sql, &[&kind.name()], |r| Ok(r.get(0)?))
 }
 
+/// Files with an answer from this source, even if there is a newer one from another.
+pub fn files_with_source(store: &Store, kind: Kind, source: &str) -> Result<HashSet<String>> {
+    let sql = "SELECT DISTINCT file_id FROM annotations WHERE kind = ?1 AND source = ?2";
+    store.query(sql, &[&kind.name(), &source], |r| Ok(r.get(0)?))
+}
+
 /// All rows about one file, oldest first.
 pub fn of_file(store: &Store, file_id: &str) -> Result<Vec<Annotation>> {
     store.query(

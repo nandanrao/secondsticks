@@ -13,6 +13,8 @@ mod locations;
 mod proxies;
 #[path = "../src/processes/scan/end_to_end.rs"]
 mod scan;
+#[path = "../src/processes/transcribe/end_to_end.rs"]
+mod transcribe;
 #[path = "../src/processes/undo/end_to_end.rs"]
 mod undo;
 

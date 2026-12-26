@@ -698,7 +698,21 @@ matches the original, sends it, and saves the result.
 
 **Reports as unsettled:** nothing beyond files that failed.
 
-**Cost:** this drive holds about 25 hours of sound, so roughly $5–10.
+**How it is sent**
+
+- **The loudest moment is turned down to just under full scale.** 32-bit float recordings go well above it: 20 of 90
+  sampled files did, by up to 25 dB, and would have been distorted.
+- Every channel is added together by number. Otherwise ffmpeg takes six microphones for surround sound and drops one.
+- The copy goes to Google's file store and is deleted right after the answer. Requests say `store: false`; without
+  it Google keeps them for up to 55 days.
+- Eight files at once, but only one read from the drive at a time.
+- Busy answers are tried again for about a minute. No credit, a refused key, or a limit that does not pass stops the run, since
+  every other file would fail too. What is finished is already saved.
+- A time that is backwards, or past the end of the file, fails the file: the model made it up.
+- A failed answer is charged for too, and counted in the cost.
+
+**Cost:** the ten development days hold 40 hours of sound (1,090 files). `--dry-run` estimates $8 with `gemini-transcribe-1`,
+$16 with `gemini-helium` and $32 with `gemini-4-neon`. The amount of text is a guess until the test in §6.5.
 
 ### 5.6 `slate find`
 

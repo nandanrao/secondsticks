@@ -20,6 +20,7 @@ pub struct Report {
     pub done: usize,
     pub skipped: usize,
     pub failed: Vec<Failure>,
+    pub cost_usd: f64,
     /// What only this command reports.
     pub details: Map<String, Value>,
     pub text: Vec<String>,
@@ -52,7 +53,7 @@ impl Report {
         shape.insert("done".into(), json!(self.done));
         shape.insert("skipped".into(), json!(self.skipped));
         shape.insert("failed".into(), json!(self.failed));
-        shape.insert("cost_usd".into(), json!(0.0));
+        shape.insert("cost_usd".into(), json!(self.cost_usd));
         shape.extend(self.details.clone());
         Value::Object(shape)
     }

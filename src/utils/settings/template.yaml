@@ -22,7 +22,8 @@ folders:
   # Example: "A02_AUDIO/DAY {day}/**"
   sound:
 
-# Which model does which job. Nothing calls a model yet.
+# Which model does which job. Only `transcribe` is used so far. Calling a model costs money.
+# Models for `transcribe`: gemini/gemini-transcribe-1, gemini/gemini-helium, gemini/gemini-4-neon
 models:
   # Speech to text.
   transcribe: gemini/gemini-helium
