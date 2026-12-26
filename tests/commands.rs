@@ -25,6 +25,8 @@ mod slate_find;
 mod slate_read;
 #[path = "../src/processes/sync/end_to_end.rs"]
 mod sync;
+#[path = "../src/processes/takes/end_to_end.rs"]
+mod takes;
 #[path = "../src/processes/transcribe/end_to_end.rs"]
 mod transcribe;
 #[path = "../src/processes/undo/end_to_end.rs"]

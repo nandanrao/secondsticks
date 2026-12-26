@@ -131,10 +131,7 @@ pub fn run(project: &Project, path: Option<&str>) -> Result<Report> {
         }
         let mut votes = recorder(&known, id)?;
         for (_, answer) in answers(&known, id)? {
-            votes.extend(answer.label.map(|label| Vote {
-                voter: answer.voter,
-                label,
-            }));
+            votes.extend(answer.vote());
         }
         let decided = decide(&votes);
         alone.push(json!({"file": id, "path": sound.path(), "label": label(&decided)}));
@@ -180,10 +177,7 @@ fn takes_of(
         whole.extend(recorder(known, &sound.id)?);
         for (_, answer) in answers(known, &sound.id)? {
             let Some(offset) = pair.offset_s else {
-                whole.extend(answer.label.map(|label| Vote {
-                    voter: answer.voter,
-                    label,
-                }));
+                whole.extend(answer.vote());
                 continue;
             };
             let at_s = answer.at_s + offset;
@@ -218,6 +212,7 @@ fn answers(known: &Known, id: &str) -> Result<Vec<(i64, Answer)>> {
                 take: slate.take,
             }),
             closes_s: slate.closes_s,
+            model_says: slate.confidence,
         };
         Ok((row.row, answer))
     };
@@ -242,6 +237,7 @@ fn recorder(known: &Known, id: &str) -> Result<Vec<Vote>> {
             scene,
             take: label.take,
         },
+        model_says: None,
     });
     Ok(vote.into_iter().collect())
 }

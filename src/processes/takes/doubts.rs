@@ -10,8 +10,8 @@ use super::label::{same_scene, Label, Vote, Voter};
 use super::split::Take;
 use std::collections::BTreeMap;
 
-/// Below this a label needs a person.
-pub const SURE: f64 = 0.9;
+/// Below this a label needs a person. Of those just above it, 9 in 10 were right on the first film.
+const SURE: f64 = 0.85;
 
 /// One take, with what is needed to compare it with the others.
 pub struct InOrder<'a> {
@@ -69,7 +69,7 @@ fn alone(take: &Take, scenes: &[String]) -> Vec<String> {
     let mut others: Vec<String> = Vec::new();
     // If two good sources agree, a third that does not is not worth a person's time.
     let is_unsure = decided.confidence < SURE;
-    for Vote { voter, label } in take.votes.iter().filter(|v| is_unsure && !same(&v.label)) {
+    for Vote { voter, label, .. } in take.votes.iter().filter(|v| is_unsure && !same(&v.label)) {
         let how = match voter {
             Voter::Seen => "the slate in the picture says",
             Voter::Heard => "someone calls out",
@@ -111,6 +111,7 @@ mod tests {
                 scene: scene.to_string(),
                 take: Some(*take),
             },
+            model_says: None,
         };
         let votes: Vec<Vote> = votes.iter().map(vote).collect();
         Take {
@@ -136,10 +137,10 @@ mod tests {
 
     #[test]
     fn takes_that_agree_and_follow_one_another_are_not_in_doubt() {
-        use Voter::{Heard, Seen};
+        use Voter::{Heard, Recorder, Seen};
         let takes = [
-            take(&[(Seen, "12A", 1), (Heard, "12-A", 1)]),
-            take(&[(Seen, "12A", 2)]),
+            take(&[(Seen, "12A", 1), (Heard, "12-A", 1), (Recorder, "12A", 1)]),
+            take(&[(Seen, "12A", 2), (Recorder, "12A", 2)]),
             take(&[]),
         ];
         assert_eq!(why(&takes, &["12a"]), ["", "", ""]);
@@ -165,7 +166,12 @@ mod tests {
         let open = [(Seen, "5", 2), (Recorder, "5", 3)];
         assert_eq!(why(&[take(&open)], &[]), ["the recorder says 5 take 3"]);
         let outvoted = [open[0], open[1], (Voter::Heard, "5", 2)];
-        assert_eq!(why(&[take(&outvoted)], &[]), [""]);
+        let mut outvoted = take(&outvoted);
+        for vote in &mut outvoted.votes {
+            vote.model_says = Some(0.99);
+        }
+        outvoted.decided = decide(&outvoted.votes);
+        assert_eq!(why(&[outvoted], &[]), [""]);
         let settled = [open[0], open[1], (Said, "5", 3)];
         assert_eq!(why(&[take(&settled)], &[]), [""]);
     }

@@ -20,6 +20,17 @@ pub struct Answer {
     pub voter: Voter,
     pub label: Option<Label>,
     pub closes_s: Option<f64>,
+    pub model_says: Option<f64>,
+}
+
+impl Answer {
+    pub fn vote(self) -> Option<Vote> {
+        Some(Vote {
+            voter: self.voter,
+            label: self.label?,
+            model_says: self.model_says,
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -54,13 +65,7 @@ pub fn takes(clip_s: f64, mut answers: Vec<Answer>, whole: &[Vote]) -> Vec<Take>
     let mut found: Vec<Take> = Vec::new();
     let only_one = slates.len() <= 1;
     for slate in &slates {
-        let vote = |a: &Answer| {
-            a.label.clone().map(|label| Vote {
-                voter: a.voter,
-                label,
-            })
-        };
-        let mut votes: Vec<Vote> = slate.iter().filter_map(vote).collect();
+        let mut votes: Vec<Vote> = slate.iter().cloned().filter_map(Answer::vote).collect();
         // The recorder's label is about one take, so among several it counts only for the one it names.
         let same = |a: &Label, b: &Label| same_scene(&a.scene, &b.scene) && a.take == b.take;
         let counts = |w: &&Vote| {
@@ -146,6 +151,7 @@ mod tests {
             voter,
             label,
             closes_s,
+            model_says: None,
         }
     }
 
@@ -172,6 +178,7 @@ mod tests {
                 scene: "12A".into(),
                 take: Some(2),
             },
+            model_says: None,
         };
         let takes = takes(100.0, answers, &[recorder]);
         assert_eq!(

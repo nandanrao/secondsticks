@@ -9,10 +9,20 @@
 use serde::Serialize;
 use std::collections::BTreeMap;
 
-/// How often each source is right when it gives both a scene and a take, measured on the first film (plan §6.5).
-const SEEN: f64 = 0.95;
-const HEARD: f64 = 0.90;
-const RECORDER: f64 = 0.75;
+/// How often each source was right when it gave both a scene and a take, by how sure the model said it was. Measured on
+/// the first film (plan §6.5).
+fn right(vote: &Vote) -> f64 {
+    let sure = vote.model_says.unwrap_or(0.9);
+    match vote.voter {
+        Voter::Said => 1.0,
+        Voter::Seen if sure >= 0.95 => 0.96,
+        Voter::Seen if sure >= 0.8 => 0.85,
+        Voter::Seen => 0.6,
+        Voter::Heard if sure >= 0.95 => 0.86,
+        Voter::Heard => 0.55,
+        Voter::Recorder => 0.75,
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -37,6 +47,8 @@ pub struct Label {
 pub struct Vote {
     pub voter: Voter,
     pub label: Label,
+    /// The model's own confidence, if a model answered.
+    pub model_says: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -69,24 +81,23 @@ pub fn decide(votes: &[Vote]) -> Option<Decided> {
     }
     // All who heard it heard the same words, so together they are one voter.
     let mut one_each: Vec<(Key, f64)> = Vec::new();
-    for (voter, right) in [
-        (Voter::Seen, SEEN),
-        (Voter::Heard, HEARD),
-        (Voter::Recorder, RECORDER),
-    ] {
-        let mut counts: BTreeMap<Key, usize> = BTreeMap::new();
+    for voter in [Voter::Seen, Voter::Heard, Voter::Recorder] {
+        let mut answers: BTreeMap<Key, Vec<f64>> = BTreeMap::new();
         for vote in votes.iter().filter(|v| v.voter == voter) {
-            *counts.entry(key_of(vote)).or_default() += 1;
+            answers.entry(key_of(vote)).or_default().push(right(vote));
         }
-        let total: usize = counts.values().sum();
-        // A whole answer before half of one, then the most common.
-        let best = counts
-            .into_iter()
-            .max_by_key(|((_, take), count)| (take.is_some(), *count));
-        if let Some((answer, count)) = best {
+        let total: usize = answers.values().map(Vec::len).sum();
+        // A whole answer before half of one, then the most common, then the surest.
+        let best = answers.into_iter().max_by(|(a, x), (b, y)| {
+            let sum = |v: &Vec<f64>| v.iter().sum::<f64>();
+            let whole = a.1.is_some().cmp(&b.1.is_some());
+            whole.then(sum(x).total_cmp(&sum(y)))
+        });
+        if let Some((answer, each)) = best {
+            let agreed = each.len() as f64 / total as f64;
+            let surest = each.into_iter().fold(0.0, f64::max);
             // Half right is no information.
-            let agreed = count as f64 / total as f64;
-            one_each.push((answer, 0.5 + (right - 0.5) * agreed));
+            one_each.push((answer, 0.5 + (surest - 0.5) * agreed));
         }
     }
     let odds = |right: f64| (right / (1.0 - right)).ln();
@@ -126,6 +137,7 @@ mod tests {
                 scene: scene.into(),
                 take,
             },
+            model_says: Some(0.99),
         }
     }
 
@@ -146,6 +158,15 @@ mod tests {
             differ < alone && alone < agreed,
             "{differ} {alone} {agreed}"
         );
+    }
+
+    #[test]
+    fn a_model_that_was_not_sure_counts_for_less() {
+        let mut seen = vote(Voter::Seen, "193A", Some(1));
+        let sure = decided(std::slice::from_ref(&seen)).2;
+        seen.model_says = Some(0.65);
+        let unsure = decided(&[seen]).2;
+        assert!(sure > 0.9 && unsure < 0.7, "{sure} {unsure}");
     }
 
     #[test]
