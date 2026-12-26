@@ -6,6 +6,7 @@
 pub mod annotate;
 pub mod catalog;
 pub mod days;
+pub mod describe;
 pub mod export;
 pub mod init;
 pub mod locations;
@@ -13,5 +14,6 @@ pub mod proxies;
 pub mod scan;
 pub mod show;
 pub mod slate_find;
+pub mod slate_read;
 pub mod transcribe;
 pub mod undo;

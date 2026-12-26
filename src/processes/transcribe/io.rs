@@ -2,6 +2,7 @@
 
 use crate::utils::annotations::shapes::Probe;
 use crate::utils::ffprobe;
+use crate::utils::sound::mix;
 use anyhow::{bail, ensure, Context, Result};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -18,11 +19,15 @@ const SILENT_DB: f64 = -80.0;
 pub fn small_copy(source: &Path, probe: &Probe, folder: &Path) -> Result<Option<PathBuf>> {
     let mixed = folder.join("mixed.wav");
     let small = folder.join("small.flac");
+    let filter = format!(
+        "{},aresample=16000,astats=measure_perchannel=none:measure_overall=Peak_level[out]",
+        mix(&probe.audio)
+    );
     let said = ffmpeg(
         Command::new("ffmpeg")
             .args(["-hide_banner", "-nostdin", "-y", "-v", "info", "-i"])
             .arg(source)
-            .args(["-filter_complex", &mix(probe), "-map", "[out]"])
+            .args(["-filter_complex", &filter, "-map", "[out]"])
             .args(["-c:a", "pcm_f32le"])
             .arg(&mixed),
     )?;
@@ -44,27 +49,6 @@ pub fn small_copy(source: &Path, probe: &Probe, folder: &Path) -> Result<Option<
         "its sound is {expected:.3} s long, but only {length:.3} s could be copied; it may be damaged"
     );
     Ok((peak > SILENT_DB).then_some(small))
-}
-
-/// Every channel added together. Naming them stops ffmpeg from taking six microphones for surround sound,
-/// and dropping the one it thinks is a subwoofer.
-fn mix(probe: &Probe) -> String {
-    let count = probe.audio.len();
-    let tracks: Vec<String> = probe
-        .audio
-        .iter()
-        .enumerate()
-        .map(|(i, track)| {
-            let channels: Vec<String> = (0..track.channels).map(|c| format!("c{c}")).collect();
-            format!("[0:a:{i}]pan=mono|c0={}[t{i}];", channels.join("+"))
-        })
-        .collect();
-    let names: String = (0..count).map(|i| format!("[t{i}]")).collect();
-    format!(
-        "{}{names}amix=inputs={count}:normalize=0,aresample=16000,\
-         astats=measure_perchannel=none:measure_overall=Peak_level[out]",
-        tracks.concat()
-    )
 }
 
 fn peak_db(said: &str) -> Result<f64> {

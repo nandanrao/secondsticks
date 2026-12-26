@@ -3,11 +3,13 @@ mod utils;
 
 use crate::processes::annotate::command::{self as annotate, Request};
 use crate::processes::days::command as days;
+use crate::processes::describe::command as describe;
 use crate::processes::export::{command as export, emit};
 use crate::processes::init::command as init;
 use crate::processes::scan::command as scan;
 use crate::processes::show::command as show;
 use crate::processes::slate_find::command as slate_find;
+use crate::processes::slate_read::command as slate_read;
 use crate::processes::transcribe::command as transcribe;
 use crate::processes::undo::command as undo;
 use crate::utils::annotations::Way;
@@ -74,6 +76,21 @@ enum Cmd {
     #[command(subcommand)]
     Slate(Slate),
 
+    /// Describe each camera clip. Sends small pictures to Google, and costs money.
+    Describe {
+        /// A folder, or one clip. Without it, the whole film.
+        path: Option<String>,
+        /// Instead of the one in the settings.
+        #[arg(long)]
+        model: Option<String>,
+        /// Show about what it would cost. Sends nothing.
+        #[arg(long)]
+        dry_run: bool,
+        /// Do clips again that this model has already done.
+        #[arg(long)]
+        redo: bool,
+    },
+
     /// Print everything known about one file.
     Show {
         /// A path, the end of one, or the start of a file ID.
@@ -132,6 +149,8 @@ enum Cmd {
 enum Slate {
     /// Find where every slate is, in what was said and in the picture.
     Find(Paid),
+    /// Read each slate found, and find the moment it closes.
+    Read(Paid),
 }
 
 #[derive(Args)]
@@ -258,6 +277,30 @@ fn run(cmd: Cmd) -> Result<Option<Report>> {
                 redo: paid.redo,
             },
         )?,
+        Cmd::Slate(Slate::Read(paid)) => slate_read::run(
+            &project()?,
+            &slate_read::Options {
+                path: paid.path.as_deref(),
+                by: paid.by.map(By::way),
+                model: paid.model.as_deref(),
+                dry_run: paid.dry_run,
+                redo: paid.redo,
+            },
+        )?,
+        Cmd::Describe {
+            path,
+            model,
+            dry_run,
+            redo,
+        } => {
+            let options = describe::Options {
+                path: path.as_deref(),
+                model: model.as_deref(),
+                dry_run,
+                redo,
+            };
+            describe::run(&project()?, &options)?
+        }
         Cmd::Show { file, kind, all } => show::run(&project()?, &file, kind.as_deref(), all)?,
         Cmd::Annotate {
             file,

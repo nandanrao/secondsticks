@@ -14,6 +14,8 @@ pub struct Project {
     pub database: PathBuf,
     pub settings: Settings,
     pub layout: Layout,
+    /// Valid scenes, if the film has a list.
+    pub scenes: Vec<String>,
 }
 
 impl Project {
@@ -29,14 +31,14 @@ impl Project {
         let text = std::fs::read_to_string(&path)
             .with_context(|| format!("reading {}", path.display()))?;
         let settings = yaml::parse(&text).map_err(|e| anyhow!("{}: {e}", path.display()))?;
-        if let Some(scenes) = &settings.film.scenes {
-            let list = root.join(scenes);
-            ensure!(
-                list.is_file(),
-                "{}: scenes: {} is not a file",
-                path.display(),
-                list.display()
-            );
+        let mut scenes = Vec::new();
+        if let Some(name) = &settings.film.scenes {
+            let list = root.join(name);
+            let text = std::fs::read_to_string(&list).with_context(|| {
+                format!("{}: scenes: reading {}", path.display(), list.display())
+            })?;
+            let lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
+            scenes.extend(lines.map(str::to_string));
         }
         let folders = &settings.folders;
         let layout = Layout::parse(folders.camera.as_deref(), folders.sound.as_deref())
@@ -46,6 +48,7 @@ impl Project {
             database: root.join(DATABASE),
             settings,
             layout,
+            scenes,
         })
     }
 

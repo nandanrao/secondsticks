@@ -10,3 +10,4 @@ pub mod now;
 pub mod pictures;
 pub mod report;
 pub mod settings;
+pub mod sound;

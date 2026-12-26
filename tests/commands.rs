@@ -7,6 +7,8 @@ mod film;
 mod annotate;
 #[path = "../src/processes/days/end_to_end.rs"]
 mod days;
+#[path = "../src/processes/describe/end_to_end.rs"]
+mod describe;
 #[path = "../src/processes/locations/end_to_end.rs"]
 mod locations;
 #[path = "../src/processes/proxies/end_to_end.rs"]
@@ -15,6 +17,8 @@ mod proxies;
 mod scan;
 #[path = "../src/processes/slate_find/end_to_end.rs"]
 mod slate_find;
+#[path = "../src/processes/slate_read/end_to_end.rs"]
+mod slate_read;
 #[path = "../src/processes/transcribe/end_to_end.rs"]
 mod transcribe;
 #[path = "../src/processes/undo/end_to_end.rs"]

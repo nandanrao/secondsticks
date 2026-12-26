@@ -129,31 +129,35 @@ impl SlateFound {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct SlateRead {
+pub struct SlateRead {
     #[serde(deserialize_with = "Option::deserialize")]
-    scene: Option<String>,
+    pub scene: Option<String>,
     #[serde(deserialize_with = "Option::deserialize")]
-    take: Option<u32>,
+    pub take: Option<u32>,
     #[serde(deserialize_with = "Option::deserialize")]
-    roll: Option<String>,
+    pub roll: Option<String>,
     #[serde(deserialize_with = "Option::deserialize")]
-    closes_s: Option<f64>,
+    pub closes_s: Option<f64>,
     // How it was read. Each way of reading has only some of these.
-    text: Option<String>,
-    claps: Option<Vec<Clap>>,
-    upside_down: Option<bool>,
-    #[serde(default)]
-    finds: Vec<i64>,
-    confidence: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub claps: Option<Vec<Clap>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub upside_down: Option<bool>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub finds: Vec<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub confidence: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Clap {
-    at_s: f64,
-    score: f64,
+pub struct Clap {
+    pub at_s: f64,
+    pub score: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -178,7 +182,11 @@ struct Person {
 macro_rules! choices {
     ($name:ident: $($variant:ident = $text:literal),+) => {
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-        enum $name { $(#[serde(rename = $text)] $variant),+ }
+        pub enum $name { $(#[serde(rename = $text)] $variant),+ }
+
+        impl $name {
+            pub const CHOICES: &[&str] = &[$($text),+];
+        }
     };
 }
 

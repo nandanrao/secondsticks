@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 /// Each process, and the others it may use. Those must come earlier, so there are no circles.
-const PROCESSES: [(&str, &[&str]); 12] = [
+const PROCESSES: [(&str, &[&str]); 14] = [
     ("locations", &[]),
     ("proxies", &["locations"]),
     ("catalog", &["locations", "proxies"]),
@@ -14,6 +14,8 @@ const PROCESSES: [(&str, &[&str]); 12] = [
     ("show", &["catalog", "locations", "proxies"]),
     ("transcribe", &["catalog"]),
     ("slate_find", &["catalog"]),
+    ("slate_read", &["catalog"]),
+    ("describe", &["catalog"]),
     ("annotate", &["catalog"]),
     ("init", &[]),
     ("undo", &[]),
