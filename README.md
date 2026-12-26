@@ -30,7 +30,7 @@ secondsticks check
 ```
 
 Run commands from the project folder or any folder inside it. **Back up `secondsticks.db`**: it holds
-every correction, and only the rest can be rebuilt.
+every answer given by hand, and only the rest can be rebuilt.
 
 ## Commands
 
@@ -43,13 +43,14 @@ All are free, and none ever changes, moves or renames a media file.
 | `days` | Works out which devices ran each day and how far apart their clocks are |
 | `check [path]` | Lists problems, most serious first |
 | `show <file>` | Prints everything known about one file. `--all` adds older answers; `--kind probe` shows all of ffprobe's output |
-| `annotate <file> <kind> <json>` | Saves a correction. Fields left out keep their value. `--as human` for what a person said |
+| `annotate <file> <kind> <json>` | Saves an answer of your own. Give every field; `null` means unknown. The newest answer counts, whoever gave it. `--as human` for what a person said |
 | `undo [run]` | Lists recent runs, or takes one back. Copies the database to `backups/` first |
 
 `<file>` is a path (now or earlier), the end of one, or the first characters of a file ID.
 
 ```bash
-secondsticks annotate A028C004.MP4 slate_read '{"scene": "69A", "take": 4}' --start 5 --end 10 --as human
+secondsticks annotate A028C004.MP4 slate_read \
+  '{"scene": "69A", "take": 4, "roll": null, "closes_s": 9.41}' --start 5 --end 10 --as human
 ```
 
 - `--json` prints the result in one shape for every command.

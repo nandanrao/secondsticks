@@ -1,7 +1,7 @@
 use crate::film::{text, Film};
 
 #[test]
-fn a_correction_must_fit_the_kind_and_the_file() {
+fn an_annotation_must_fit_the_kind_and_the_file() {
     let film = Film::new();
     let a = film.sound(
         "a.wav",
@@ -11,39 +11,46 @@ fn a_correction_must_fit_the_kind_and_the_file() {
     film.scan();
     let a = text(&a);
     film.exits(2, &["annotate", a, "slates", "{}"]);
-    film.exits(2, &["annotate", a, "scene_take", r#"{"tkae": 4}"#]);
-    film.exits(2, &["annotate", a, "slate_read", r#"{"take": 4}"#]);
+    film.exits(
+        2,
+        &[
+            "annotate",
+            a,
+            "scene_take",
+            r#"{"scene": "24", "tkae": 4, "tracks": []}"#,
+        ],
+    );
+    let slate = r#"{"scene": "24", "take": 4, "roll": null, "closes_s": 0.5}"#;
+    film.exits(2, &["annotate", a, "slate_read", slate]);
     film.exits(
         2,
         &[
             "annotate",
             a,
             "slate_read",
-            r#"{"take": 4}"#,
+            slate,
             "--start",
             "0",
             "--end",
             "60",
         ],
     );
-    film.exits(
-        2,
-        &["annotate", "nothing.wav", "scene_take", r#"{"take": 4}"#],
+    let label = r#"{"scene": "61A", "take": 4, "tracks": []}"#;
+    film.exits(2, &["annotate", "nothing.wav", "scene_take", label]);
+
+    let partial = film.output(&["annotate", a, "scene_take", r#"{"scene": "61A"}"#]);
+    let error = String::from_utf8(partial.stderr).unwrap();
+    assert!(
+        error.contains("`take`") && error.contains("\"tracks\": []"),
+        "{error}"
     );
 
-    film.ok(&[
-        "annotate",
-        a,
-        "scene_take",
-        r#"{"scene": "61A"}"#,
-        "--as",
-        "human",
-    ]);
+    film.ok(&["annotate", a, "scene_take", label, "--as", "human"]);
     let label = &film.ok(&["show", a])["annotations"]["scene_take"];
     assert_eq!(label["source"], "human");
     assert_eq!(
         (&label["value"]["scene"], &label["value"]["take"]),
-        (&"61A".into(), &3.into())
+        (&"61A".into(), &4.into())
     );
     let every = film.ok(&["show", a, "--all"]);
     assert_eq!(

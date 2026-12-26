@@ -1,7 +1,7 @@
 mod processes;
 mod utils;
 
-use crate::processes::annotate::command::{self as annotate, Correction};
+use crate::processes::annotate::command::{self as annotate, Request};
 use crate::processes::check::command as check;
 use crate::processes::days::command as days;
 use crate::processes::export::{command as export, emit};
@@ -71,13 +71,13 @@ enum Cmd {
         all: bool,
     },
 
-    /// Save a correction. Fields left out keep their value.
+    /// Save an answer of your own. The newest answer counts, whoever gave it.
     Annotate {
         /// A path, the end of one, or the start of a file ID.
         file: String,
         /// Such as scene_take, slate_read or slate_found.
         kind: String,
-        /// Such as '{"scene": "69A", "take": 4}'
+        /// Such as '{"scene": "69A", "take": 4, "tracks": []}'. Every field is needed; null means unknown.
         value: String,
         /// Seconds from the start of the file.
         #[arg(long, requires = "end")]
@@ -196,7 +196,7 @@ fn run(cmd: Cmd) -> Result<Option<Report>> {
                 Source::Human => "human",
             };
             let span = start.zip(end);
-            let correction = Correction {
+            let request = Request {
                 wanted: &file,
                 kind: &kind,
                 json: &value,
@@ -204,7 +204,7 @@ fn run(cmd: Cmd) -> Result<Option<Report>> {
                 source,
                 dry_run,
             };
-            annotate::run(&project()?, &correction)?
+            annotate::run(&project()?, &request)?
         }
         Cmd::Undo { run: None, .. } => undo::list(&project()?)?,
         Cmd::Undo {

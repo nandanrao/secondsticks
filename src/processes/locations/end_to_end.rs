@@ -8,7 +8,7 @@ fn annotations_follow_a_file_through_renaming_moving_deleting_and_returning() {
     let a = film.sound("a.wav", 300, &[]);
     film.sound("b.wav", 400, &[]);
     film.scan();
-    let label = r#"{"scene": "69A", "take": 1}"#;
+    let label = r#"{"scene": "69A", "take": 1, "tracks": []}"#;
     let id = film.ok(&["annotate", text(&a), "scene_take", label])["file"].clone();
     let is_still_labelled = |name: &str| {
         let shown = film.ok(&["show", name]);

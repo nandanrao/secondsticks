@@ -45,7 +45,7 @@ WHERE missing = 0
   AND rowid = (SELECT max(rowid) FROM locations
                WHERE file_id = l.file_id AND path = l.path);
 
--- Only the latest link counts, so a corrected one does not leave the proxy with two originals.
+-- Only the latest link counts, so a new one does not leave the proxy with two originals.
 CREATE VIEW proxies AS
 SELECT value ->> 'original' AS original_id,
        file_id              AS proxy_id,

@@ -123,7 +123,7 @@ In the usual order. `$` means it calls a paid model.
 | [`describe`](#58-describe) `$` | `scan` | `description` |
 | [`check`](#59-check) | whatever exists | nothing; lists problems |
 | [`show`](#510-show) | whatever exists | nothing; prints what is known |
-| [`annotate`](#511-annotate) | a file | one correction |
+| [`annotate`](#511-annotate) | a file | one annotation |
 | [`undo`](#512-undo) | an earlier run | nothing; removes what that run saved |
 
 `days`, `proxy`, `transcribe`, `slate find --by picture` and `describe` need only `scan`, so they can
@@ -171,7 +171,7 @@ listed, because `check` works the list out fresh each time.
 | run the steps in order | anything that spends more than an agreed amount |
 | run again to pick up files that failed | sound and picture disagree on a slate |
 | try another model on an unclear slate | a file seems to be in the wrong day or scene |
-| report progress and cost | any correction the evidence does not settle; undoing anything a person corrected |
+| report progress and cost | any answer the evidence does not settle; replacing or undoing anything a person said |
 
 This table will become a short guide shipped with the tool, so an agent in the Claude desktop app knows how
 to work. Its Claude Code side can run the commands directly; ordinary chats would need a small connector later.
@@ -279,11 +279,12 @@ about to use a file checks that it is still at that path first.
 One row per thing learned.
 
 - **Each kind has one shape**, defined in §5 and checked by the code on every read and write, because
-  SQLite does not check JSON.
+  SQLite does not check JSON. A field that is not known is `null`; leaving it out is an error.
 - **The latest row is the current answer,** whoever or whatever made it. Older rows are kept.
 - **Several slates:** a file can hold several, so for `slate_found` and `slate_read` the current answer
-  is *every* row from the latest run, kept separately for sound and picture. A later correction replaces both for
-  that one slate (§5.11).
+  is every row that no later run has covered. A row replaces older ones about the same stretch of time, and one
+  about the whole file replaces them all. Rows saved in the same run, such as readings by sound and by picture,
+  stand side by side.
 - **Finished work:** a kind is done for a file when it has a row from the source that would be used now.
 - **`source`** says what made it: `ffprobe 9.1`, `gemini/gemini-helium`, `human`, `agent`. Slate rows add
   how: `sound:gemini/gemini-helium`, `picture:gemini/gemini-helium`.
@@ -316,7 +317,7 @@ WHERE kind = 'proxy_of'
             WHERE file_id = a.file_id AND kind = 'proxy_of');
 ```
 
-Only the latest link counts, so correcting one does not leave a proxy with two originals.
+Only the latest link counts, so a new one does not leave a proxy with two originals.
 
 `current_locations` can return several rows per file, one per copy. `proxies` leaves paths out so
 that each proxy appears once.
@@ -719,6 +720,9 @@ whole clip is searched, so slates at the end and several takes in one clip need 
 
 The two searches do not depend on each other. Files without a transcript are reported as waiting, not failed.
 
+**To settle before building:** "none found" is about the whole file, so it replaces every older find (§3.4). If the
+picture search runs first and finds a slate, a later sound search that hears none would hide it.
+
 **`slate_found`** — *made up*, two rows for `A028C001`:
 
 | source | start_s | end_s | value |
@@ -929,21 +933,24 @@ Prints everything known about one file. Free, saves nothing.
 
 ### 5.11 `annotate`
 
-Saves a correction from a person or an agent. Free.
+Saves an annotation given by a person or an agent. Free.
+
+It is an annotation like any other: nothing about it depends on what was there before, or on who gave it.
 
 | | |
 |---|---|
 | **Takes** | `annotate <path or ID> <kind> <json> [--start S --end S] [--as human]` |
 | **Saves** | one annotation, with the source `agent`, or `human` with `--as human` |
-| **Fails if** | the kind is unknown, the JSON has the wrong shape, or the times are outside the file |
+| **Fails if** | the kind is unknown, the JSON has the wrong shape or a field is missing, or the times are outside the file |
 
 An agent uses `--as human` only to record what a person told it. The source is only a record of
 who said it; it does not change which answer counts.
 
-*Correct a misread slate:*
+*Say what a misread slate really says:*
 
 ```
-secondsticks annotate "…/A028C004_260928….MP4" slate_read '{"scene": "69A", "take": 4}' --start 5 --end 10
+secondsticks annotate "…/A028C004_260928….MP4" slate_read \
+  '{"scene": "69A", "take": 4, "roll": null, "closes_s": 9.41}' --start 5 --end 10
 ```
 
 *Say that a clip really has no slate, so `check` stops listing it:*
@@ -952,11 +959,13 @@ secondsticks annotate "…/A028C004_260928….MP4" slate_read '{"scene": "69A", 
 secondsticks annotate "…/A033C014_261004JJ.MP4" slate_found '{"none": true}'
 ```
 
-- A slate correction needs `--start` and `--end`. It replaces both the sound and picture readings of the
-  slate at that time. Other slates in the file are untouched.
-- Fields left out keep the model's value, so correcting the take does not lose the clap time.
+- A slate needs `--start` and `--end`. The new row replaces every older reading of the slate at that time. Other
+  slates in the file are untouched.
+- **Give the whole answer.** Nothing is copied from the older one. A missing field is an error that shows what is
+  needed, so a clap time cannot be lost by accident. For a slate that is `scene`, `take`, `roll` and `closes_s`;
+  the other fields say how it was read, and are optional.
 - Nothing is deleted: `show --all` still lists the original readings.
-- The latest answer counts, so running `slate read --redo` on that file afterwards replaces the correction.
+- The latest answer counts, so running `slate read --redo` on that file afterwards replaces an answer given here.
 
 ### 5.12 `undo`
 
@@ -976,6 +985,7 @@ $ secondsticks undo
 ```
 
 - It copies the database file to `backups/` first.
+- An answer can be undone while a newer one of the same kind exists, since the newer one does not rest on it.
 - A later `days` run counts as depending on any scan before it, since offsets come from every file's place and clock.
 - It only changes the database. Proxies, frames and other files stay where they are, and the next `scan` links those proxies again.
 
@@ -1614,7 +1624,7 @@ side by side with disagreements highlighted, the transcript snippet, the propose
 (editable), and the ordering context (neighboring takes) so the person can see why it was
 flagged.
 
-Corrections are saved with `annotate` (§5.11). Re-run `secondsticks emit` to regenerate the
+Changes are saved with `annotate` (§5.11). Re-run `secondsticks emit` to regenerate the
 XML. **Human correction is a metadata edit, never a timeline edit** — the whole payoff of keeping
 the store as source of truth.
 

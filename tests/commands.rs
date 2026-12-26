@@ -36,7 +36,7 @@ fn a_dry_run_saves_nothing() {
         "annotate",
         text(&a),
         "scene_take",
-        r#"{"scene": "1", "take": 1}"#,
+        r#"{"scene": "1", "take": 1, "tracks": []}"#,
         "--dry-run",
     ]);
     film.ok(&["undo", run.as_str().unwrap(), "--dry-run"]);

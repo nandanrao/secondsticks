@@ -1,4 +1,7 @@
 //! The shape of each kind's value (plan §5).
+//!
+//! `Option::deserialize` makes a field that may be null still have to be there, so leaving one out by
+//! mistake never saves a blank.
 
 #![deny(
     clippy::disallowed_methods,
@@ -24,8 +27,11 @@ pub struct Probe {
     pub media_type: MediaType,
     pub duration_s: f64,
     /// The device's own clock, with no time zone.
+    #[serde(deserialize_with = "Option::deserialize")]
     pub recorded_at: Option<String>,
+    #[serde(deserialize_with = "Option::deserialize")]
     pub device: Option<String>,
+    #[serde(deserialize_with = "Option::deserialize")]
     pub video: Option<VideoFacts>,
     pub audio: Vec<AudioFacts>,
     pub ffprobe: Value,
@@ -37,8 +43,10 @@ pub struct VideoFacts {
     pub width: u32,
     pub height: u32,
     pub fps: String,
+    #[serde(deserialize_with = "Option::deserialize")]
     pub frames: Option<u64>,
     pub variable_frame_rate: bool,
+    #[serde(deserialize_with = "Option::deserialize")]
     pub timecode: Option<String>,
 }
 
@@ -54,9 +62,10 @@ pub struct AudioFacts {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SceneTake {
+    #[serde(deserialize_with = "Option::deserialize")]
     pub scene: Option<String>,
+    #[serde(deserialize_with = "Option::deserialize")]
     pub take: Option<u32>,
-    #[serde(default)]
     pub tracks: Vec<String>,
 }
 
@@ -65,6 +74,7 @@ pub struct SceneTake {
 #[serde(deny_unknown_fields)]
 pub struct ProxyOf {
     pub original: String,
+    #[serde(deserialize_with = "Option::deserialize")]
     pub preset: Option<String>,
 }
 
@@ -73,6 +83,7 @@ pub struct ProxyOf {
 pub(super) struct Transcript {
     text: String,
     segments: Vec<Phrase>,
+    #[serde(deserialize_with = "Option::deserialize")]
     words: Option<Vec<Word>>,
     prompt_version: u32,
 }
@@ -82,6 +93,7 @@ pub(super) struct Transcript {
 struct Phrase {
     start: f64,
     end: f64,
+    #[serde(deserialize_with = "Option::deserialize")]
     speaker: Option<String>,
     text: String,
 }
@@ -117,11 +129,16 @@ impl SlateFound {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct SlateRead {
+    #[serde(deserialize_with = "Option::deserialize")]
     scene: Option<String>,
+    #[serde(deserialize_with = "Option::deserialize")]
     take: Option<u32>,
+    #[serde(deserialize_with = "Option::deserialize")]
     roll: Option<String>,
-    text: Option<String>,
+    #[serde(deserialize_with = "Option::deserialize")]
     closes_s: Option<f64>,
+    // How it was read. Each way of reading has only some of these.
+    text: Option<String>,
     claps: Option<Vec<Clap>>,
     upside_down: Option<bool>,
     #[serde(default)]

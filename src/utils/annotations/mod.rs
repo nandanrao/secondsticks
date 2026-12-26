@@ -74,6 +74,25 @@ impl Kind {
         }
     }
 
+    /// A value with every field it needs, to show someone who left one out.
+    pub fn example(self) -> &'static str {
+        match self {
+            Kind::Probe => {
+                r#"{"type": "audio", "duration_s": 61.5, "recorded_at": null, "device": null, "video": null, "audio": [{"sample_rate": 48000, "channels": 2, "codec": "pcm_s24le"}], "ffprobe": {}}"#
+            }
+            Kind::SceneTake => r#"{"scene": "69A", "take": 4, "tracks": []}"#,
+            Kind::ProxyOf => r#"{"original": "<file ID>", "preset": null}"#,
+            Kind::Transcript => {
+                r#"{"text": "Mark.", "segments": [{"start": 1.5, "end": 2.0, "speaker": null, "text": "Mark."}], "words": null, "prompt_version": 1}"#
+            }
+            Kind::SlateFound => r#"{"none": true}"#,
+            Kind::SlateRead => r#"{"scene": "69A", "take": 4, "roll": null, "closes_s": 9.41}"#,
+            Kind::Description => {
+                r#"{"setting": "interior", "time_of_day": "day", "shot_size": "medium", "angle": "eye level", "framing": "steady", "location": "kitchen", "people": [{"looks": "man, grey shirt"}], "summary": "Two people argue."}"#
+            }
+        }
+    }
+
     fn parse_as<T: DeserializeOwned>(self, value: &Value) -> Result<T, ShapeError> {
         T::deserialize(value).map_err(|e| ShapeError::WrongShape {
             kind: self,
@@ -109,15 +128,6 @@ pub struct Annotation {
 }
 
 impl Annotation {
-    pub fn is_correction(&self) -> bool {
-        is_correction_source(&self.source)
-    }
-
-    /// `sound` or `picture` for slates read by a model.
-    pub fn way(&self) -> &str {
-        self.source.split(':').next().unwrap_or_default()
-    }
-
     fn overlaps(&self, other: &Annotation) -> bool {
         match (self.start_s, self.end_s, other.start_s, other.end_s) {
             (Some(a), Some(b), Some(c), Some(d)) => a <= d && c <= b,
@@ -126,38 +136,18 @@ impl Annotation {
     }
 }
 
-pub fn is_correction_source(source: &str) -> bool {
-    matches!(source, "human" | "agent")
-}
-
 /// The current answer for one file and kind, given all its rows, oldest first.
 ///
-/// Usually the latest row. For slates it is every row of each way's latest run, except where a later
-/// correction covers the same slate.
+/// Usually the newest row. A file can hold several slates, so there it is every row that no later run has
+/// covered: a row replaces older ones about the same stretch of time.
 pub fn current<'a>(rows: &[&'a Annotation]) -> Vec<&'a Annotation> {
-    let Some(last) = rows.last() else {
-        return vec![];
-    };
-    if !last.kind.is_per_slate() {
-        return vec![last];
+    let is_covered = |row: &Annotation| rows.iter().any(|r| r.run > row.run && r.overlaps(row));
+    match rows.last() {
+        Some(last) if last.kind.is_per_slate() => {
+            rows.iter().copied().filter(|r| !is_covered(r)).collect()
+        }
+        last => last.into_iter().copied().collect(),
     }
-    let (corrections, readings): (Vec<&Annotation>, Vec<&Annotation>) =
-        rows.iter().copied().partition(|r| r.is_correction());
-    let newest_reading = readings.last().map_or(0, |r| r.row);
-
-    let mut answer: Vec<&Annotation> = readings
-        .iter()
-        .copied()
-        .filter(|r| {
-            let latest = readings.iter().rev().find(|o| o.way() == r.way());
-            latest.is_some_and(|l| l.run == r.run)
-        })
-        .collect();
-    for correction in corrections.iter().filter(|c| c.row > newest_reading) {
-        answer.retain(|r| !r.overlaps(correction));
-        answer.push(correction);
-    }
-    answer
 }
 
 #[cfg(test)]
@@ -222,26 +212,48 @@ mod tests {
     }
 
     #[test]
-    fn slates_keep_every_row_of_each_ways_latest_run() {
-        let rows = [
-            row(1, "a", "sound:m", Some((5.0, 8.0)), json!({})),
-            row(2, "b", "sound:m", Some((5.0, 8.0)), json!({})),
-            row(3, "b", "sound:m", Some((60.0, 63.0)), json!({})),
-            row(4, "a2", "picture:m", Some((4.0, 9.0)), json!({})),
-        ];
-        assert_eq!(ids(&rows), vec![2, 3, 4]);
+    fn every_example_has_the_right_shape() {
+        for kind in Kind::ALL {
+            let example = serde_json::from_str(kind.example()).unwrap();
+            assert_eq!(kind.check(&example), Ok(()));
+        }
     }
 
     #[test]
-    fn a_correction_replaces_both_readings_of_one_slate_until_it_is_read_again() {
-        let mut rows = vec![
+    fn a_field_left_out_is_refused_but_null_is_an_answer() {
+        let partial = json!({"take": 4, "tracks": []});
+        let error = Kind::SceneTake.check(&partial).unwrap_err().to_string();
+        assert!(error.contains("scene"), "{error}");
+        let unknown = json!({"scene": null, "take": 4, "tracks": []});
+        assert!(Kind::SceneTake.check(&unknown).is_ok());
+        assert!(Kind::SlateRead.check(&json!({"take": 4})).is_err());
+    }
+
+    #[test]
+    fn a_new_answer_replaces_older_ones_about_the_same_slate() {
+        let rows = [
             row(1, "a", "sound:m", Some((5.0, 8.0)), json!({})),
             row(2, "a", "picture:m", Some((4.0, 9.0)), json!({})),
             row(3, "a", "sound:m", Some((60.0, 63.0)), json!({})),
             row(4, "b", "human", Some((5.0, 10.0)), json!({})),
+            row(5, "c", "sound:m", Some((5.0, 8.0)), json!({})),
         ];
-        assert_eq!(ids(&rows), vec![3, 4]);
-        rows.push(row(5, "c", "sound:m", Some((5.0, 8.0)), json!({})));
-        assert_eq!(ids(&rows), vec![2, 5]);
+        assert_eq!(ids(&rows[..3]), [1, 2, 3], "one run's readings all count");
+        assert_eq!(ids(&rows[..4]), [3, 4]);
+        assert_eq!(
+            ids(&rows),
+            [3, 5],
+            "it does not matter who gave the older one"
+        );
+    }
+
+    #[test]
+    fn an_answer_about_the_whole_file_replaces_every_slate() {
+        let rows = [
+            row(1, "a", "sound:m", Some((5.0, 8.0)), json!({})),
+            row(2, "a", "sound:m", Some((60.0, 63.0)), json!({})),
+            row(3, "b", "human", None, json!({})),
+        ];
+        assert_eq!(ids(&rows), [3]);
     }
 }

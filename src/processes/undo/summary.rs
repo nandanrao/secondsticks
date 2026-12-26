@@ -6,19 +6,19 @@
     clippy::disallowed_macros
 )]
 
-use crate::utils::annotations::is_correction_source;
 use crate::utils::database::runs::RunSummary;
 use std::collections::BTreeMap;
 
 impl RunSummary {
     /// The command that wrote it, worked out from what it left behind.
     pub fn command(&self) -> &str {
-        let from_a_person = |(_, source): &(String, String)| is_correction_source(source);
+        let is_annotate =
+            |(_, source): &(String, String)| matches!(source.as_str(), "human" | "agent");
         if self.files > 0 || self.locations > 0 {
             "scan"
         } else if self.day_devices > 0 {
             "days"
-        } else if self.annotations.keys().any(from_a_person) {
+        } else if self.annotations.keys().any(is_annotate) {
             "annotate"
         } else {
             match self

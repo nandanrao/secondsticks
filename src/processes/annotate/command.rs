@@ -1,17 +1,17 @@
-//! `annotate`: save a correction from a person or an agent (plan §5.11).
+//! `annotate`: save an annotation given by a person or an agent (plan §5.11).
 
-use super::merge::merge;
 use crate::processes::catalog::io as catalog;
 use crate::utils::annotations::io::{self as annotations, NewAnnotation};
-use crate::utils::annotations::{current, Annotation, Kind};
+use crate::utils::annotations::{Annotation, Kind};
 use crate::utils::database::{Store, Writer};
 use crate::utils::now;
 use crate::utils::report::Report;
 use crate::utils::settings::project::Project;
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{anyhow, bail, ensure, Context, Result};
 use serde_json::{json, Value};
 
-pub struct Correction<'a> {
+/// What was typed.
+pub struct Request<'a> {
     pub wanted: &'a str,
     pub kind: &'a str,
     pub json: &'a str,
@@ -20,48 +20,26 @@ pub struct Correction<'a> {
     pub dry_run: bool,
 }
 
-pub fn run(project: &Project, correction: &Correction) -> Result<Report> {
+pub fn run(project: &Project, request: &Request) -> Result<Report> {
     let store = Store::open(&project.database)?;
-    let id = catalog::find_file(&store, correction.wanted)?;
-    let kind = Kind::parse(correction.kind)?;
-    let given: Value =
-        serde_json::from_str(correction.json).context("the value is not valid JSON")?;
-    ensure!(
-        given.is_object(),
-        "the value must be a JSON object, such as {{\"take\": 4}}"
-    );
+    let id = catalog::find_file(&store, request.wanted)?;
+    let kind = Kind::parse(request.kind)?;
+    let value: Value = serde_json::from_str(request.json).context("the value is not valid JSON")?;
+    kind.check(&value)
+        .map_err(|e| anyhow!("{e}. Give every field, as in {}", kind.example()))?;
     if kind == Kind::SlateRead {
-        ensure!(
-            correction.span.is_some(),
-            "a slate correction needs --start and --end"
-        );
+        ensure!(request.span.is_some(), "a slate needs --start and --end");
     }
-    let rows = annotations::of_file(&store, &id)?;
-    if let Some((start, end)) = correction.span {
-        check_span(&rows, start, end)?;
+    if let Some((start, end)) = request.span {
+        check_span(&annotations::of_file(&store, &id)?, start, end)?;
     }
-
-    let of_kind: Vec<&Annotation> = rows.iter().filter(|r| r.kind == kind).collect();
-    let corrected: Vec<&Annotation> = current(&of_kind)
-        .into_iter()
-        .filter(|row| match (correction.span, row.start_s, row.end_s) {
-            (Some((start, end)), Some(from), Some(to)) => from <= end && start <= to,
-            _ => true,
-        })
-        .collect();
-    let value = match kind {
-        // These two are one whole answer, with no fields to keep.
-        Kind::SlateFound | Kind::ProxyOf => given,
-        _ => merge(&corrected, &given),
-    };
-    kind.check(&value)?;
     drop(store);
 
     let mut report = Report::new("annotate");
     report.detail("file", &id);
     report.detail("kind", kind.name());
     report.detail("value", &value);
-    if correction.dry_run {
+    if request.dry_run {
         report.detail("dry_run", true);
         report.say(format!("would save {kind} for {}: {value}", &id[..12]));
         return Ok(report);
@@ -69,8 +47,8 @@ pub fn run(project: &Project, correction: &Correction) -> Result<Report> {
     let new = NewAnnotation {
         file_id: id.clone(),
         kind,
-        source: correction.source.into(),
-        span: correction.span,
+        source: request.source.into(),
+        span: request.span,
         value: value.clone(),
     };
     let mut writer = Writer::open(&project.database, &now::now())?;

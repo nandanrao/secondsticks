@@ -10,7 +10,7 @@ use anyhow::Result;
 use serde_json::json;
 use std::collections::BTreeMap;
 
-/// Proxy to original. Only the latest link counts, so a corrected one replaces the first.
+/// Proxy to original. Only the latest link counts, so a new one replaces the first.
 pub fn linked(store: &Store) -> Result<BTreeMap<String, String>> {
     let sql = "SELECT proxy_id, original_id FROM proxies";
     store.query(sql, &[], |r| Ok((r.get(0)?, r.get(1)?)))
@@ -53,7 +53,7 @@ mod tests {
     use tempfile::TempDir;
 
     #[test]
-    fn links_are_checked_and_a_corrected_one_replaces_the_first() {
+    fn links_are_checked_and_a_new_one_replaces_the_first() {
         let dir = TempDir::new().unwrap();
         let path = dir.path().join("secondsticks.db");
         Store::create(&path).unwrap();

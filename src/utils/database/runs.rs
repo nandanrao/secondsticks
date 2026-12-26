@@ -76,11 +76,10 @@ impl Store {
             "SELECT later.recorded_at FROM locations l JOIN locations later
                ON later.file_id = l.file_id AND later.path = l.path
              WHERE l.recorded_at = ?1 AND later.recorded_at > ?1",
-            // Corrections of its answers, and slates read from its finds.
+            // Slates read from its finds, and finds made from its transcripts.
             "SELECT later.created_at FROM annotations a JOIN annotations later ON later.file_id = a.file_id
              WHERE a.created_at = ?1 AND later.created_at > ?1
-               AND ((later.kind = a.kind AND later.source IN ('human', 'agent'))
-                 OR (later.kind = 'slate_read' AND a.kind = 'slate_found')
+               AND ((later.kind = 'slate_read' AND a.kind = 'slate_found')
                  OR (later.kind = 'slate_found' AND a.kind = 'transcript'))",
             // Offsets are worked out from every file's place and clock.
             "SELECT d.created_at FROM day_devices d WHERE d.created_at > ?1
@@ -173,7 +172,7 @@ mod tests {
             .unwrap();
     }
 
-    fn correct(batch: &Batch, file: &str) -> Result<i64> {
+    fn annotate(batch: &Batch, file: &str) -> Result<i64> {
         batch.insert(
             Table::Annotations,
             &[
@@ -222,7 +221,7 @@ mod tests {
         let (_dir, path) = film();
         add_file(&path, T1, "a");
         let mut writer = Writer::open(&path, T2).unwrap();
-        writer.save(|b| correct(b, "a")).unwrap();
+        writer.save(|b| annotate(b, "a")).unwrap();
         drop(writer);
 
         let mut writer = Writer::open(&path, T3).unwrap();
@@ -231,6 +230,19 @@ mod tests {
         writer.undo(T2).unwrap();
         writer.undo(T1).unwrap();
         assert!(writer.read().runs().unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_answer_can_be_undone_even_if_there_is_a_newer_one() {
+        let (_dir, path) = film();
+        add_file(&path, T1, "a");
+        for now in [T2, T3] {
+            let mut writer = Writer::open(&path, now).unwrap();
+            writer.save(|b| annotate(b, "a")).unwrap();
+        }
+        let mut writer = Writer::open(&path, "2026-12-26T13:00:00.000Z").unwrap();
+        writer.undo(T2).unwrap();
+        assert_eq!(writer.read().runs().unwrap().len(), 2);
     }
 
     #[test]
