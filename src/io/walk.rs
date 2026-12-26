@@ -1,4 +1,4 @@
-//! Recursive folder walk with the ignore rules from plan §5.1.
+//! Recursive folder walk with the ignore rules from plan §5.2.
 
 use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};

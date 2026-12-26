@@ -1,413 +1,784 @@
-# secondsticks — Implementation Plan
+# secondsticks — Plan
 
-A pre-NLE dailies pipeline for no-budget independent fiction. Runs on a folder of camera
-originals and separately-recorded audio, identifies scene/take for every file, groups them,
-and computes sample-accurate sync — with **no timecode jam**.
+Second Sticks builds a reliable catalog of everything shot on an independent fiction film: what each file is,
+where it is, what is said in it, what it shows, and which slate it carries. An agent runs it and a person
+checks the result. A separate Premiere plugin will later bring the catalog into the edit.
 
-**It never renames, moves, or modifies a single source file.**
+> **The name.** "Second sticks" is what the 2nd AC calls when the first clap is fluffed and the slate
+> has to be struck again. The tool is a second pass at the sticks.
 
-> **The name.** "Second sticks" is what the 2nd AC calls when the first clap is fluffed and the
-> slate has to be struck again. The tool is a second pass at the sticks — reading in post what
-> was marked on set.
->
-> **Architecture summary.** The pipeline is **audio-first**: the camera scratch track carries the
-> verbal slate just as the recorder files do, so labeling requires no video decoding in the common
-> case. Frame extraction and the vision model are a *triggered fallback* (Phase 2), not core
-> pipeline. Matching is a multi-evidence, order-constrained alignment (Section 9), not a naive
-> label-join. Implementation language is Rust.
+**How to read this**
+
+- **Part 1 (§1–7)** is the current design: finding files, cataloging them, proxies, and finding and
+  reading slates. §5 has the interface of every command.
+- **Part 2 (§8–11)** is later work, not yet redesigned.
+- Nothing in Part 1 is built yet, except an early `scan` that saves nothing and the export code (§11).
 
 ---
 
+# Part 1 — Current design
+
 ## 1. Goals and Non-Goals
 
-### Goals
+**The problem.** A small film has no data manager, and often no timecode. Footage arrives in folders with
+reset cameras, renamed rolls, misnamed sound files and missing slates. Someone sorts it by hand
+before editing can start.
 
-1. Identify scene and take for every camera clip and every audio file, with no timecode.
-2. Correctly group N camera clips with M audio files per take, where devices were started and
-   stopped independently and **not every device recorded every take**.
-3. Compute sample-accurate sync offsets from the clap transient.
-4. Emit importable files so the editor opens Premiere or Resolve to already-organized,
-   already-synced material.
-5. Flag low-confidence results for human review rather than silently guessing.
+### 1.1 Goals
 
-### Non-Goals
+1. **Know every file.** One catalog for the whole film that survives renames, moves, copies and unplugged
+   drives.
+2. **Learn about each file in simple, separate layers.** Details, speech, slates, descriptions. Each is useful
+   alone, and can be redone or improved without disturbing the rest.
+3. **Find and read every slate twice**, by sound and by picture, so that each checks the other.
+4. **Be run by an agent, with a person checking.** The person talks to an agent, for example in the Claude
+   desktop app; the agent runs the commands and brings back what needs a decision.
+5. **Say what is uncertain.** Flag it for a person rather than guess, and never lose the person's answer.
+6. **Work for many films.** Folder layouts, languages, scene lists and models are settings, not code.
+7. **Make editing proxies,** which need nothing but the catalog.
 
-- No waveform cross-correlation as a general sync fallback. If there's no clap and no slate, we
-  flag it.
-- Not a documentary/unslated logger. Fiction only.
-- Not a Premiere plugin. CLI, runs before any NLE opens.
-- Variable frame rate is detected and refused. Appendix B.
+**The job ends at a good catalog.** That means:
 
-### Hard Constraints
+- every slate is found and read
+- every file has its scene and take, or is marked as having none, such as room tone and wild tracks
+- the files of each take are grouped, and how they line up is known
+- all of it has been checked against the script
+- every problem is fixed, or a person has seen it
 
-| Constraint | Why |
+### 1.2 Non-goals
+
+- **Not the way into Premiere.** That is a separate module, a Premiere plugin that reads the finished
+  catalog (§11). It can be built and changed without touching this one.
+- **Not an offload tool.** It catalogs footage that has already been copied.
+- **Not a renamer.** It never changes source files.
+- **Not an agent.** It is the set of tools an agent uses.
+- **Not for documentaries** or other work shot without slates.
+- **Not a fixer of broken footage**, such as variable frame rate. It reports it.
+
+### 1.3 Who it is for
+
+The user's own films first. Folder layouts, languages and models stay settings, so other films can use it later.
+
+### 1.4 Rules that never bend
+
+| Rule | Why |
 |---|---|
-| Never rename source files | Premiere matches proxies to originals **by filename**. |
-| Never write into source files | Mutating originals breaks offload checksums. All output is sidecar. |
-| All output in `.secondsticks/` | Media folder stays pristine; whole run is deletable. |
-| Fully idempotent | Re-runs skip completed work, produce identical output. |
-| Filename is the join key | Camera filenames are already unique and stable. |
+| Never rename, move or change a source file | Premiere matches proxies by filename, and changes break offload checksums. People may rename or move files themselves; a rescan recognises them |
+| Generated files stay out of the media folders | They can be deleted and rebuilt |
+| The database only gains rows (one exception, §3.6) | Nothing learned or decided is lost |
+| Running something twice changes nothing the second time | Safe to repeat, and paid work is not repeated |
+| A file is identified by its contents, not its name | Names change and repeat across cards |
 
 ---
 
 ## 2. Architecture
 
-```
-                    ┌──────────────────────────────┐
-                    │ Stage 0: Inventory           │
-                    │ classify, probe, BWF bext,   │
-                    │ device grouping, VFR gate    │
-                    └───────────────┬──────────────┘
-                                    │
-                    ┌───────────────▼──────────────┐
-                    │ Stage 1: Audio normalization │
-                    │ ALL sources — external audio │
-                    │ AND camera scratch tracks    │
-                    └───────────────┬──────────────┘
-                                    │
-                    ┌───────────────▼──────────────┐
-                    │ Stage 2: Clap detection      │
-                    │ per file, ranked candidates  │
-                    └───────────────┬──────────────┘
-                                    │
-                    ┌───────────────▼──────────────┐
-                    │ Stage 3: ASR (Groq Whisper)  │
-                    │ full transcript + word times │
-                    │ → verbal slate parse         │
-                    └───────────────┬──────────────┘
-                                    │
-                    ┌───────────────▼──────────────┐
-                    │ Stage 4: Segmentation        │
-                    │ split continuous rolls into  │
-                    │ take-regions                 │
-                    └───────────────┬──────────────┘
-                                    │
-                    ┌───────────────▼──────────────┐
-                    │ Stage 5: MATCHING (§9)       │
-                    │ clock models → pairwise      │
-                    │ evidence → monotonic DP →    │
-                    │ MST global consistency       │
-                    └───────────────┬──────────────┘
-                                    │
-                          ┌─────────▼─────────┐
-                          │ confident?        │
-                          └────┬─────────┬────┘
-                          yes  │         │  no
-                               │         │
-                               │  ┌──────▼──────────────────┐
-                               │  │ PHASE 2 FALLBACK (§10)  │
-                               │  │ frame extract → VLM     │
-                               │  │ reads physical slate    │
-                               │  │ → re-enter Stage 5      │
-                               │  └──────┬──────────────────┘
-                               │         │
-                    ┌──────────▼─────────▼─────────┐
-                    │ Stage 6: Sync + Emit         │
-                    │ manifest / xmeml / csv / xmp │
-                    │ / review.html                │
-                    └──────────────────────────────┘
-```
-
-**Central insight:** the camera scratch track is a *first-class witness* to the verbal slate. The
-2nd AC announces loudly, close to camera, in a deliberately quiet room. In the common case the
-video branch gets its label with zero frames decoded.
-
----
-
-## 3. Environment
-
-Rust (stable, 1.80+). Single static binary, cross-compiled to `aarch64-apple-darwin` and
-`x86_64-apple-darwin`, `lipo`'d into a universal binary.
-
-```toml
-[dependencies]
-tokio        = { version = "1", features = ["full"] }
-reqwest      = { version = "0.12", features = ["json", "multipart", "stream"] }
-serde        = { version = "1", features = ["derive"] }
-serde_json   = "1"
-clap         = { version = "4", features = ["derive"] }
-quick-xml    = { version = "0.36", features = ["serialize"] }
-thiserror    = "2"
-anyhow       = "1"
-rayon        = "1"
-rustfft      = "6"          # Phase 1b only — see §6.2
-biquad       = "0.5"
-rust-embed   = "8"
-axum         = "0.7"        # review server
-tracing      = "0.1"
-strsim       = "0.11"       # fuzzy scene-list matching
-```
-
-Deliberately **not** used:
-
-- `symphonia` — we parse BWF/WAV natively (§5.2) and shell to ffmpeg for everything else.
-- `dasp-rs` — the closest librosa analogue, but it links system OpenBLAS, which breaks static
-  linking and cross-compilation. Fine for prototyping, do not ship.
-
-**External:** `ffmpeg` / `ffprobe` ≥ 6.0. Verify version at startup and fail loudly on older
-builds — flag semantics changed (`-vsync` → `-fps_mode`) and a stale Homebrew 4.x will behave
-subtly differently rather than erroring.
-
-**Distribution:** Homebrew tap (`brew install nandan/tap/secondsticks`). This sidesteps macOS
-Gatekeeper quarantine entirely and costs nothing. Developer ID signing + notarization only if
-you later want direct download.
-
-### API keys
-
-- `GROQ_API_KEY` — `whisper-large-v3-turbo`
-- `FIREWORKS_API_KEY` — `qwen3-vl-8b-instruct` (Phase 2 only)
-- `DEEPINFRA_API_KEY` — optional ASR failover
-
----
-
-## 4. Output Layout
+Four layers in this tool, then a separate module for Premiere. Each uses only the ones above it.
 
 ```
-DAY_03/
-├── A001C0023_250714_R1AB.mov        ← untouched
-├── AUDIO/
-│   ├── ZOOM0041_Tr1.wav             ← untouched
-│   └── RODE_0087.wav                ← untouched
-└── .secondsticks/
-    ├── manifest.json                ← SOURCE OF TRUTH
-    ├── cache/                       ← per-stage, keyed on (path, size, mtime_ns)
-    ├── work/                        ← temp FLAC/JPEG
-    ├── out/
-    │   ├── dailies.xml              ← FCP7 XML (xmeml)
-    │   ├── metadata.csv             ← Resolve metadata import
-    │   ├── sidecars/*.xmp
-    │   └── review.html
-    └── logs/
+  FILES        what exists, and where             scan
+    │
+  EVIDENCE     what we learned about each file    probe, transcribe, slate find,
+    │                                             slate read, describe
+    │          what we learned about each day     days
+    │
+  DECISIONS    each file's scene and take,        matching, sync          (later)
+    │          which files belong together,
+    │          and how they line up
+    │
+  SCRIPT       check it all against the script,   script check            (later)
+    │          and fill gaps
+    │
+  CATALOG DONE ─────────────────────────────────────────────────────────────────
+    │
+  PREMIERE     bins, proxies, synced takes        separate plugin         (later)
 ```
 
----
+- **One database in the middle.** Commands never talk to each other, only to it.
+- **Evidence is not truth.** A slate reading, a recorder's label and a folder name can disagree, so all are kept.
+  Deciding between them is a separate step.
+- **Evidence is about one file** and is an annotation. **Decisions relate several files** and get their own
+  tables.
+- **Models are replaceable parts**, behind one interface (§4).
+- **The agent is outside.** A person or an agent (such as Claude Code) decides what to run, looks at what was
+  flagged and redoes parts.
+- `proxy` needs only `scan`, so it can run long before any decisions.
+- **The plugin never opens the database.** It reads an export with a fixed shape, so either side can change
+  alone.
 
-## 5. Stage 0 — Inventory
+### 2.1 The commands
 
-### 5.1 Classify
+In the usual order. `$` means it calls a paid model.
 
-Walk the folder. Classify by `ffprobe` stream inspection, not extension alone:
-
-- **camera clip** — has a video stream
-- **external audio** — audio only
-- **camera proxy** — see 5.5
-- **ignore** — sidecars, `.THM`, `.CPF`, `.DS_Store`
-
-### 5.2 Parse BWF `bext` natively — do this first
-
-Production sound is overwhelmingly Broadcast Wave: RIFF plus PCM. Write a RIFF chunk walker
-(~80 lines). It gives you three things:
-
-**(a) Pre-existing scene/take metadata.** Some recorders write scene and take into `iXML`
-directly from the sound report. If present, **the labeling problem is already solved for that
-file.** Check before spending a cent on ASR.
-
-**(b) Device identity.** `bext.Originator` and `OriginatorReference` carry recorder model and
-serial. This is the basis of device grouping (§5.4).
-
-**(c) Free-running clock.** `bext.OriginationDate`, `OriginationTime`, and critically
-**`TimeReference`** — samples since midnight on the device's *own* clock. Most recorders write
-this even with no external jam. If the crew's devices had roughly correct clocks that morning,
-this brackets every file to within seconds or minutes across devices — enough to cut match
-candidates from 300 to about 3, for free.
-
-**(d) PCM samples.** The `data` chunk is right there. Read it directly for clap analysis at
-native sample rate — no ffmpeg round-trip, no two-stage coarse/refine dance. 24-bit is the only
-fiddly part (3-byte samples, sign-extend to i32; ~10 lines).
-
-Non-WAV audio (some recorders write FLAC natively) falls back to ffmpeg decode.
-
-### 5.3 Probe
-
-```bash
-ffprobe -v quiet -print_format json -show_format -show_streams <file>
-```
-
-Cache on `(absolute_path, size, mtime_ns)`. Never re-probe unchanged files.
-
-### 5.4 Device grouping and sequencing
-
-Partition all audio files into **devices**. Signals, in priority order:
-
-1. `bext.Originator` / `OriginatorReference` (authoritative when present)
-2. Filename pattern — `ZOOM0041_Tr1.wav`, `240714_001.WAV`, `RODE_0087.wav`
-3. Technical signature — sample rate, bit depth, channel count
-4. Containing directory
-
-Then **sort each device's files temporally**:
-
-1. `bext.OriginationDate` + `OriginationTime` (preferred)
-2. Filename numeric sequence
-3. Filesystem mtime (last resort — unreliable after card copies)
-
-**Verify monotonicity explicitly.** The core assumption is that each device's files are in
-temporal order and that this order is consistent across devices. It usually holds, but breaks
-if a card was reformatted mid-day or a clock rolled past midnight. Check that all three sort
-methods agree; where they disagree, flag the device and downgrade the reliability weight of its
-ordering in §9.5 rather than trusting it blindly.
-
-### 5.5 Camera proxy discovery (Phase 2 only)
-
-Only relevant if the visual fallback fires. Detect generically:
-
-1. Index video files by basename stem, stripping proxy suffixes (`S01`, `_proxy`, `_PRX`).
-2. Where stems collide, verify identical duration (±1 frame) and frame rate.
-3. Lowest resolution = proxy, highest = original.
-4. Also sweep `PRIVATE/M4ROOT/SUB/`, `SUB/`, `PRIVATE/PANASONIC/`, `Proxy/`.
-
-### 5.6 VFR gate
-
-Compare `r_frame_rate` to `avg_frame_rate` on every camera clip. Differ by >0.1% → variable
-frame rate → **abort with a list of offending files**. VFR breaks both proxy↔original frame
-equivalence and frame-based XML offsets, producing creeping drift that looks like bad sync
-rather than a bug. Do not attempt compensation.
-
-### 5.7 Scene list
-
-`--script scenes.txt`, newline-delimited valid scene identifiers:
-
-```
-1
-2A
-2B
-12
-12A
-47
-```
-
-Used to constrain ASR parsing (§7.3) and the VLM prompt (§10.3). **This is the single
-highest-leverage accuracy input in the pipeline.** Without it, warn loudly.
-
----
-
-## 6. Stages 1–2 — Audio Normalization and Clap Detection
-
-### 6.1 Normalization
-
-Two distinct products per source:
-
-| Product | Purpose | How |
+| Command | Needs | Saves |
 |---|---|---|
-| **Native-rate samples** | clap detection, sync offsets | native RIFF parse (§5.2), or ffmpeg for non-WAV |
-| **16 kHz mono FLAC** | ASR upload | `ffmpeg -ac 1 -ar 16000 -c:a flac` |
+| [`init`](#51-init) | an empty folder | database, settings |
+| [`scan`](#52-scan) | a media folder | files, locations, `probe`, `scene_take` |
+| [`days`](#53-days) | `scan`, folder pattern | `day_devices` rows |
+| [`proxy`](#54-proxy) | `scan` | proxy files, `proxy_of` |
+| [`transcribe`](#55-transcribe) `$` | `scan` | `transcript` |
+| [`slate find`](#56-slate-find) `$` | `transcript` for sound, `scan` for picture | `slate_found` |
+| [`slate read`](#57-slate-read) `$` | `slate_found` | `slate_read` |
+| [`describe`](#58-describe) `$` | `scan` | `description` |
+| [`check`](#59-check) | whatever exists | nothing; lists problems |
+| [`show`](#510-show) | whatever exists | nothing; prints what is known |
+| [`annotate`](#511-annotate) | a file | one correction |
+| [`undo`](#512-undo) | an earlier run | nothing; removes what that run saved |
 
-Use ffmpeg's `swresample` for the downsample — you want a proper polyphase filter, not naive
-decimation.
+`days`, `proxy`, `transcribe`, `slate find --by picture` and `describe` need only `scan`, so they can
+run in any order. A proxy, if there is one, is used for small frames because it is quicker to read.
 
-**Camera scratch tracks get the same treatment:**
+### 2.2 Rules every command follows
 
-```bash
-ffmpeg -i A001C0023.mov -vn -ac 1 -ar 16000 -c:a flac work/scratch/A001C0023.flac
-```
-
-`-vn` skips video decode entirely. Fast even on large 4K files. If a clip has no audio stream,
-mark `scratch_audio: false` → routes directly to Phase 2.
-
-FLAC at 16k mono is ~1 MB/min versus ~17 MB/min for 24-bit/48k stereo. This matters: hosted
-transcription endpoints cap uploads near 100 MB, which is only ~6 minutes of raw production
-audio. Chunk anything over 80 MB into 20-minute segments with 10 s overlap; offset word
-timestamps by chunk start and dedupe the overlap.
-
-### 6.2 Clap detection
-
-A clapperboard strike is broadband, has an attack under ~1 ms, a high crest factor, sits in
-relative quiet, and decays fast.
-
-**v1 is pure time domain — no FFT, no DSP dependency, ~80 lines:**
-
-```
-1. Biquad high-pass at 2 kHz (RBJ cookbook, Direct Form II transposed)
-2. Envelope: rectify + one-pole smoothing, fast attack / slow release
-3. Peak-pick on the envelope
-4. Per candidate, compute:
-     attack_slope   : envelope rise over preceding 5 ms
-     crest_factor   : peak / RMS over surrounding 200 ms
-     hf_ratio       : energy above 2 kHz / below  (broadband proxy)
-     pre_silence    : RMS of preceding 500 ms vs file median
-     decay_rate     : envelope fall over following 50 ms
-5. Score. Return a RANKED LIST, never a single answer.
-```
-
-**Add `rustfft` only if measurement demands it.** The case for spectral flux and spectral
-flatness is discriminating a slate clap from *other* sharp transients — a door slam, a dropped
-C-stand, an in-scene hand clap. You don't yet know whether that's your failure mode. Measure
-first.
-
-**Process in 10-second blocks with 1-second overlap.** A two-hour roll at native rate is
-gigabytes; don't load it. The overlap must exceed the longest analysis window (the 500 ms
-pre-silence check) so candidates straddling a boundary aren't lost.
-
-**Prototype the detector in Python first.** Tuning a detector is a *visual* activity — you need
-to plot the envelope, the candidate peaks, and the ground truth together and look at why a
-detection failed. librosa + matplotlib is far better at that loop than anything in Rust. Mark
-up 50 takes from real footage by hand, iterate until soft sticks and second sticks behave, then
-port the settled algorithm. Porting a validated detector is mechanical; discovering the right
-features without plotting is not.
-
-### 6.3 Shooting conventions
-
-**Second sticks.** Slate clapped twice. Return all candidates ranked; select the last
-high-confidence clap before sustained speech (first point where voiced energy persists >1.5 s).
-
-**Tail slate.** Clapped at the end, board inverted. If nothing in the first 30 s, search the
-last 30 s. Set `tail_slate: true` — Phase 2's prompt must expect inverted lettering.
-
-**Soft sticks.** Sticks closed silently by hand to avoid startling an actor. **No transient
-exists.** Detection failure is correct behavior here; routes to Phase 2.
-
-**MOS.** No sound. Video branch only, no offset.
-
-### 6.4 Output
+- **They share only the database**, so any one can be rerun or replaced alone.
+- **`[path]`** is a folder or one file. Without it, the command covers the whole film.
+- **Finished work is skipped.** `--redo` runs it again and keeps the old result.
+- **One bad file does not stop the rest.** The command reports it and carries on. Nothing is saved for it, so it is
+  still unfinished and the next run picks it up.
+- **`--dry-run`** shows what would run and, for paid commands, what it would cost.
+- **`--json`** prints one result in the same shape for every command:
 
 ```json
 {
-  "claps": [
-    {"sample": 1234567, "seconds": 25.7201, "confidence": 0.94, "rank": 1},
-    {"sample": 1198000, "seconds": 24.9583, "confidence": 0.61, "rank": 2}
-  ],
-  "selected": 0,
-  "method": "transient"
+  "command": "transcribe",
+  "run": "2026-12-26T18:04:11.220Z",
+  "done": 9,
+  "skipped": 0,
+  "failed": [{"file": "77ab01…", "path": "…/A028C007.MP4", "error": "Gemini returned 503 five times"}],
+  "cost_usd": 0.06
 }
 ```
 
-`method: "none"` if nothing clears the confidence floor.
+| Exit code | Meaning |
+|---|---|
+| 0 | everything worked |
+| 1 | it ran, but some files failed |
+| 2 | it could not run: no project, bad settings, missing key |
+
+`run` is the time stamped on every row the command wrote (§3.6).
+
+### 2.3 Fixing problems
+
+`check` lists problems. `show` gives everything known about one file. Then either run a step again,
+perhaps with another model, or save the right answer with `annotate`. `undo` takes back a whole run. A corrected problem stops being
+listed, because `check` works the list out fresh each time.
+
+**What an agent may do alone**
+
+| Alone | Ask the person |
+|---|---|
+| run the steps in order | anything that spends more than an agreed amount |
+| run again to pick up files that failed | sound and picture disagree on a slate |
+| try another model on an unclear slate | a file seems to be in the wrong day or scene |
+| report progress and cost | any correction the evidence does not settle; undoing anything a person corrected |
+
+This table will become a short guide shipped with the tool, so an agent in the Claude desktop app knows how
+to work. Its Claude Code side can run the commands directly; ordinary chats would need a small connector later.
+
+**The person needs to see and hear what they are deciding.** `slate read` therefore keeps the frames it read and
+a short sound clip around each slate, in `work/slates/`. `show` and `check` give their paths.
 
 ---
 
-## 7. Stage 3 — ASR (Groq Whisper)
+## 3. The Database
 
-### 7.1 Transcribe everything, on every device, including camera scratch
-
-Cost is $0.04/hr. A full 20-hour shoot is under a dollar. **Do not build a head-only
-optimization** — it saves nothing and costs complexity.
-
-Transcribing in full yields a searchable dialogue transcript of the entire production as a
-byproduct, and — more importantly for §9 — **word-level timestamps across every device**, which
-is the backbone of content matching.
-
-### 7.2 Request
+One SQLite database per **film**, covering every shoot day, card and drive. It lives in the film's
+project folder, not on a footage drive.
 
 ```
-POST https://api.groq.com/openai/v1/audio/transcriptions
-  model=whisper-large-v3-turbo
-  file=<flac>
-  response_format=verbose_json
-  timestamp_granularities[]=word
-  temperature=0
-  prompt="Film set slate announcements. Scene numbers with letter suffixes and take numbers.
-          Examples: scene twelve apple take three; scene 47 take 1; scene 2 baker take 12."
+BAD_FEMINIST/                ← project folder
+├── secondsticks.db          ← everything known; back this up
+├── secondsticks.yaml        ← settings
+├── proxies/                 ← can be rebuilt
+├── work/                    ← saved frames, contact sheets, slate clips. Can be rebuilt
+├── out/                     ← exports (§11)
+└── logs/
 ```
 
-The `prompt` biases decoding toward slate vocabulary — measurably fewer mishears on exactly
-the tokens that matter.
+### 3.1 Tables
 
-Concurrency 8–16. Note the **10-second minimum billing per request** — another argument for
-whole files over snippets. Free tier allows 2,000 requests/day. Fall back to DeepInfra
-`openai/whisper-large-v3` on repeated 429/5xx.
+| Table | Holds |
+|---|---|
+| `files` | what exists |
+| `locations` | where each file has been |
+| `annotations` | everything learned about a file |
+| `day_devices` | which devices ran on a shoot day, and how their clocks differ |
 
-### 7.3 Constrained slate parsing
+```sql
+CREATE TABLE files (
+  id          TEXT PRIMARY KEY,   -- BLAKE3 of the full contents
+  size        INTEGER NOT NULL,
+  created_at  TEXT NOT NULL
+);
 
-Never trust free-form output. Parse against a grammar:
+CREATE TABLE locations (
+  file_id      TEXT NOT NULL REFERENCES files(id),
+  path         TEXT NOT NULL,     -- includes the filename
+  missing      INTEGER NOT NULL DEFAULT 0,  -- 1 = no longer here
+  recorded_at  TEXT NOT NULL
+);
+
+CREATE TABLE annotations (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  file_id     TEXT NOT NULL REFERENCES files(id),
+  kind        TEXT NOT NULL,      -- probe, transcript, slate_read...
+  source      TEXT NOT NULL,      -- ffprobe 9.1, gemini/gemini-helium, human...
+  start_s     REAL,               -- both NULL = the whole file
+  end_s       REAL,
+  value       TEXT NOT NULL,      -- JSON
+  created_at  TEXT NOT NULL
+);
+
+CREATE TABLE day_devices (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  day         TEXT NOT NULL,      -- 21
+  device      TEXT NOT NULL,      -- Camera A, ZOOM F3, LAV 1
+  offset_s    REAL,               -- seconds to add to its clock; NULL = unknown
+  source      TEXT NOT NULL,      -- start-time vote, nearest day, human...
+  value       TEXT NOT NULL,      -- JSON: files that agreed, runner-up
+  created_at  TEXT NOT NULL
+);
+```
+
+Rows are only ever added.
+
+### 3.2 `files`
+
+- The ID is a full BLAKE3 hash: identical contents are the same file, wherever they are and
+  whatever they are called. Changed contents are a new file.
+- It is a true identity, so it also proves that a copy is exact, and it survives losing the
+  database: a rescan gives every file the same ID.
+- The cost is one full read per file. Disk speed is the limit: about 27 minutes for a real
+  703 GB drive at the 420–440 MB/s measured on it. Working day by day keeps this small.
+
+### 3.3 `locations`
+
+An append-only log of where each file has been. A row is written only when something changes.
+
+A file can be in several places at once, so each path is tracked on its own: **the newest row for a
+file and path says whether the file is still there.** Two copies, one deleted, the other renamed:
+
+| path | missing | recorded_at | What happened |
+|---|---|---|---|
+| `/SHOOT_01/A.MP4` | 0 | Oct 5 | first seen |
+| `/SHOOT_02/A.MP4` | 0 | Oct 6 | a copy appears |
+| `/SHOOT_01/A.MP4` | 1 | Oct 9 | that copy was deleted |
+| `/SHOOT_02/A.MP4` | 1 | Oct 12 | renamed: gone from the old name |
+| `/SHOOT_02/B.MP4` | 0 | Oct 12 | found under the new one |
+
+A file that comes back gets a new row with `missing = 0`. A file is truly missing only when it has
+no current location. If a path now holds different contents, the old file is missing there and the
+new file is present.
+
+A file moved to another drive looks like a copy until the old drive is scanned again. Anything
+about to use a file checks that it is still at that path first.
+
+### 3.4 `annotations`
+
+One row per thing learned.
+
+- **Each kind has one shape**, defined in §5 and checked by the code on every read and write, because
+  SQLite does not check JSON.
+- **The latest row is the current answer,** whoever or whatever made it. Older rows are kept.
+- **Several slates:** a file can hold several, so for `slate_found` and `slate_read` the current answer
+  is *every* row from the latest run, kept separately for sound and picture. A later correction replaces both for
+  that one slate (§5.11).
+- **Finished work:** a kind is done for a file when it has a row from the source that would be used now.
+- **`source`** says what made it: `ffprobe 9.1`, `gemini/gemini-helium`, `human`, `agent`. Slate rows add
+  how: `sound:gemini/gemini-helium`, `picture:gemini/gemini-helium`.
+- **`start_s` and `end_s`** are seconds from the start of that file. Both empty means the whole file.
+- **Confidence** goes inside `value`; scores from different sources cannot be compared.
+
+### 3.5 Views and indexes
+
+```sql
+CREATE INDEX locations_file_path   ON locations (file_id, path);
+CREATE INDEX locations_path        ON locations (path);
+CREATE INDEX annotations_file_kind ON annotations (file_id, kind);
+CREATE INDEX annotations_original  ON annotations (value ->> 'original')
+  WHERE kind = 'proxy_of';
+
+CREATE VIEW current_locations AS
+SELECT file_id, path, recorded_at
+FROM locations AS l
+WHERE missing = 0
+  AND rowid = (SELECT max(rowid) FROM locations
+               WHERE file_id = l.file_id AND path = l.path);
+
+CREATE VIEW proxies AS
+SELECT value ->> 'original' AS original_id,
+       file_id              AS proxy_id,
+       value ->> 'preset'   AS preset
+FROM annotations
+WHERE kind = 'proxy_of';
+```
+
+`current_locations` can return several rows per file, one per copy. `proxies` leaves paths out so
+that each proxy appears once.
+
+**Read through the views.** Code outside the store asks for `proxies` and `current_locations`; it
+does not know that a proxy link is JSON or that locations are a log. The storage can then change
+without changing its readers.
+
+SQLite does not enforce that `original` is a real file, so the store checks it when writing.
+
+Tested with 20,000 originals and 18,000 proxies: every lookup, including "which originals still need
+a proxy?", took well under a second. Write that query with `NOT IN` over the views. A `NOT EXISTS`
+form re-read every proxy for each original and took 5.7 s.
+
+### 3.6 Undoing a run
+
+Every row a command writes carries the **same timestamp**: the moment that run started. [`undo`](#512-undo) deletes the
+rows with that timestamp, in one transaction:
+
+```
+DELETE FROM annotations WHERE created_at  = :run;
+DELETE FROM day_devices WHERE created_at  = :run;
+DELETE FROM locations   WHERE recorded_at = :run;
+DELETE FROM files       WHERE created_at  = :run;
+```
+
+No run edits older rows, so this puts the database back as it was before that run, and the previous answers become the latest
+again. It is the only time rows are deleted. Timestamps have milliseconds, and two commands may not write at once, so
+no two runs share one.
+
+---
+
+## 4. Model Calls
+
+Every call to an outside model goes through one interface, so models can be swapped in settings.
+
+| Call | In | Out |
+|---|---|---|
+| `ask` | a prompt plus text, images, video or audio | JSON in a shape we define |
+| `transcribe` | one audio file, languages, names and terms | text and segments with times; word times and speakers if the model gives them |
+
+### 4.1 Built first: Gemini, two ways
+
+Both use `GEMINI_API_KEY` and return the same transcript shape.
+
+| | `gemini-helium` | `gemini-transcribe-1` |
+|---|---|---|
+| Serves | `ask`, and `transcribe` through our prompt | `transcribe` only |
+| Times | per phrase, if asked; word times not documented | every word, files up to 8 hours |
+| Speakers | if asked | up to 8, files up to 15 minutes |
+| Names and terms | in the prompt | list of up to 1,000 |
+| Rough cost per hour of audio | $0.17 plus the text it writes | $0.19 |
+
+Other Gemini 4 models work through the first adapter by changing the name. Prices and limits were read
+from Google's pages in December 2026.
+
+### 4.2 Choosing
+
+One model per job, in the film's settings (§5.1). `--model NAME` overrides it for one run.
+
+| Job | Used by |
+|---|---|
+| `transcribe` | `transcribe` |
+| `read` (text) | `slate find` and `slate read`, by sound |
+| `look` (images) | `slate find` and `slate read`, by picture; `describe` |
+
+- Each model declares what it accepts. A mismatch fails before anything is uploaded.
+- Retries, rate limits, cost estimates and token counts are handled here, once.
+- Originals are never uploaded: only small audio copies, frames and contact sheets.
+- **Use a paid key.** On Gemini's free tier, Google may use uploads to improve its products and people may
+  review them. Keys live in the environment or `.env`, never in settings.
+
+### 4.3 Next: a local agent
+
+An adapter that runs an agent such as Claude Code as a command, with the prompt and image files, for the
+`look` job. It must return the same JSON. It uses a subscription instead of paying per token. The
+frames still go to that agent's provider. **Not checked yet:** how much a whole film uses, and whether the
+subscription's terms cover this.
+
+Fireworks is a possible later provider. In December 2026 its MiniMax M4 took images and text only, so it
+could serve `look` and `read` but not sound.
+
+---
+
+## 5. The Commands
+
+Each one lists what it takes, what it does, what it saves and what can go wrong. Examples follow one take:
+**scene 69A take 1**, camera clip `A028C001` and Zoom file `69A_001_Tr1.WAV`, from Day 21.
+
+- **Real** examples use values read from those files. File IDs are invented, since nothing has been
+  fingerprinted with BLAKE3 yet, and long ones are shortened.
+- **Made up** examples show the shape only. No model has been run on this film.
+
+### 5.1 `init`
+
+Starts a film.
+
+| | |
+|---|---|
+| **Takes** | nothing; run it in a new, empty folder |
+| **Saves** | `secondsticks.db` (empty) and `secondsticks.yaml` (to fill in) |
+| **Fails if** | there is already a project here or in a parent folder |
+
+Other commands find the project in the current folder or a parent, and fail clearly if there is none.
+
+**Settings for this film:**
+
+```yaml
+film:
+  name: Bad Feminist
+  languages: [en, es]
+  vocabulary: [Lupe, Joe]        # names and terms, helps transcription
+  scenes: scenes.txt             # optional: valid scenes, one per line
+
+folders:                         # how offloads are laid out (§5.3)
+  camera: "01_VIDEO/DAY {day}/*/{roll}/CLIP"
+  sound: "A02_AUDIO/DAY {day}/**"
+
+models:
+  transcribe: gemini/gemini-helium   # starting point; the test in §6.5 decides
+  read: gemini/gemini-helium
+  look: gemini/gemini-helium
+
+proxies_as_originals: false      # true when the camera files are elsewhere (§6.4)
+```
+
+- `init` writes this file with a comment on every setting.
+- Every command checks it first. An unknown setting or a value of the wrong type stops with the line number, so
+  a typo or bad indentation is never silently ignored.
+- Folder patterns need quotes, because `{` and `*` mean something in YAML.
+
+### 5.2 `scan`
+
+Finds the video and audio in a folder, and records what each file is and where it is. Free.
+
+| | |
+|---|---|
+| **Takes** | `scan <folder>` |
+| **Saves** | `files`, `locations`; annotations `probe`, `scene_take`, and `proxy_of` for existing proxies |
+| **Skips** | a file already known at that path with the same size |
+| **Fails if** | the folder, or any folder inside it, cannot be read. Otherwise its files would look missing |
+
+**What it does**
+
+1. Finds video and audio, ignoring everything else.
+2. Fingerprints new files by reading them in full.
+3. Records each new location, and marks files that are gone from inside this folder as missing. Files
+   elsewhere are left alone, so an unplugged drive does not look like lost footage.
+4. Probes new files, and reads the scene, take and track names a recorder wrote.
+5. Links existing proxies (§5.4).
+6. Reports what is new, moved, copied, missing, unreadable or variable frame rate.
+
+Each file is saved as it finishes, so an interrupted scan carries on where it stopped.
+
+**`probe`** — one per file. A few fields everything else relies on, plus all of ffprobe's output.
+*Real:*
+
+```json
+{
+  "type": "video",
+  "duration_s": 75.5,
+  "recorded_at": "2026-09-28T20:38:00",
+  "device": null,
+  "video": {"width": 4096, "height": 2160, "fps": "24/1", "frames": 1812,
+            "variable_frame_rate": false, "timecode": "21:07:53:02"},
+  "audio": [{"sample_rate": 48000, "channels": 2, "codec": "pcm_s16be"}],
+  "ffprobe": {"streams": ["…"], "format": {"…": "…"}}
+}
+```
+
+- A value ffprobe does not report is `null`, never a guess.
+- `recorded_at` is the device's own clock, with no time zone. Use a WAV's recorded date and time, **not
+  its `TimeReference`**, which is zero on the F3 files looked at and not the time of day on the F6.
+- `device` is the model the file names, such as `ZOOM F3`. This camera's MP4s name none.
+- Video means a real picture stream, not cover art. Variable frame rate is flagged when ffprobe's two rates
+  differ by more than 0.1%.
+
+**`scene_take`** — only if the recorder wrote it. Source: `recorder`. *Real:*
+
+```json
+{"scene": "69A", "take": 1, "tracks": ["Tr1"]}
+```
+
+This is evidence, not truth: `BADFEM_61A_001.WAV` says scene **24** inside.
+
+**`check` flags:** a file that cannot be probed; variable frame rate; a file with no current location.
+
+**When proxies stand in for originals**, see the setting in §6.4.
+
+**Known gap:** a file changed without changing size is not noticed. A `--verify` option could reread
+everything later.
+
+### 5.3 `days`
+
+Works out which devices ran on each shoot day and how far apart their clocks are. Free, and uses no
+sound or models. What it is used for is not settled; it should help matching later.
+
+| | |
+|---|---|
+| **Takes** | `days`; the `[folders]` pattern in settings |
+| **Saves** | one `day_devices` row per device per day, only when something changed |
+| **Fails if** | there is no folder pattern, or it matches no files |
+
+**What it does**
+
+1. **Day:** match the pattern against the end of each file's current path. The folder decides, whatever
+   date the file carries: this camera's clock is four hours ahead, so one shoot day covers two dates.
+2. **Device:** the recorder model in the file, otherwise the folder name (`LAV 1`). Files carry no serial
+   number. Rolls are all one camera, unless a second roll letter (A, B) shows two.
+3. **Offset:** for each recorder, subtract each of its start times from every camera start time that day. The
+   difference that repeats most, within 10 seconds, is the offset; take its middle value.
+4. **If there is no clear winner:** use the same device's nearest clear day, then a pair with matching slates.
+   Otherwise leave it unknown for a person.
+
+**`day_devices`** — *real*, Day 21:
+
+| day | device | offset_s | source | value |
+|---|---|---|---|---|
+| 21 | `Camera A` | 0 | `reference` | `{}` |
+| 21 | `ZOOM F3` | 14933 | `start-time vote` | `{"agreed": 31, "of": 36, "runner_up": 6}` |
+| 21 | `LAV 1` | *empty* | `no clock` | `{}` |
+| 21 | `LAV 2` | *empty* | `no clock` | `{}` |
+
+`offset_s` is what to **add** to that device's clock to get the reference camera's. `69A_001` started at
+16:29:10; adding 14,933 seconds gives 20:38:03. `A028C001` started at 20:38:00.
+
+- A wrong name is fixed in the folder pattern or by renaming the folder. Correcting an offset by hand can be added when
+  it is needed.
+- A file's day and device are worked out from its path when needed, not saved on the file.
+- Good to a few seconds: enough to suggest which files belong together, not to sync.
+
+Tried on this drive's saved details: 112 of 127 Zoom files on the four busy days started within 10
+seconds of a camera clip, against at most 6 a day for the next-best offset. The pairs were not
+checked against slates. Day 19 had only 4 clips and was unclear alone, but agreed with Day 20 to a second.
+
+**`check` flags:** a device with a clock but no offset; a file with no day in any of its locations; a file in two day
+folders (this drive has five).
+
+### 5.4 `proxy`
+
+Makes a small editing copy of every camera original that has none. Free. For Premiere.
+
+| | |
+|---|---|
+| **Takes** | `proxy [path] [--to FOLDER]` |
+| **Saves** | a `.mov` file; its own `files`, `locations` and `probe` rows; `proxy_of` |
+| **Skips** | originals with a proxy, even if its drive is unplugged (reported); variable frame rate files (reported) |
+| **Fails if** | there is not enough disk space for all of them. Nothing is started |
+
+**Where they go:** `proxies/`, or the `--to` folder. The scanned folder's name and the folders inside it are kept,
+so two cards that both hold `C0001.MP4` do not collide. An existing file is never overwritten.
+
+```
+/Volumes/Bad Feminist 4/MEDIA IN/01_VIDEO/DAY 21/VIDEO/A028/CLIP/A028C001_260928JN.MP4
+proxies/Bad Feminist 4/MEDIA IN/01_VIDEO/DAY 21/VIDEO/A028/CLIP/A028C001_260928JN_Proxy.mov
+```
+
+**What it does:** encodes to a temporary file, checks frame count, frame rate, timecode and audio against the
+original, renames it, then records it. A failed encode leaves nothing behind.
+
+**`proxy_of`** — saved on the **proxy**, pointing at the original. *Real shape, invented IDs:*
+
+```json
+{"original": "b3f1…", "preset": "h264-1080"}
+```
+
+- It is linked by ID, so either file can be renamed.
+- Every other command skips proxies, because they repeat the original.
+
+**Existing proxies.** `scan` links a file named `*_Proxy` when exactly one original has the matching name, now
+or earlier, **and** the same frame count, frame rate and timecode. Otherwise it is left unlinked and
+reported.
+
+**The `h264-1080` preset:**
+
+| Setting | Value |
+|---|---|
+| Video | H.264 Main, 8-bit 4:2:0, about 12 Mb/s, a keyframe every 12 frames, `.mov` |
+| Size | short side 1080, same shape as the original, never enlarged |
+| Frame rate | exactly the original's |
+| Timecode | copied explicitly; ffmpeg dropped it from Sony files by default |
+| Audio | uncompressed, same streams and channels; none if the original has none |
+| Color | untouched, no look baked in; range and matrix set explicitly |
+| Mark | small proxy icon at bottom left |
+
+Tested on one 56-second 4096×2160 Sony clip on an M4 Mac:
+
+```bash
+ffmpeg -i <original> -i mark.png -filter_complex \
+  "[0:v:0]scale=2048:1080:out_range=tv:out_color_matrix=bt709,format=yuv420p[v]; \
+   [v][1:v]overlay=40:H-h-40,format=yuv420p[o]" \
+  -map "[o]" -map 0:a? -c:v h264_videotoolbox -profile:v main -b:v 12M -g 12 \
+  -color_range tv -colorspace bt709 -color_trc bt709 -color_primaries bt709 \
+  -c:a pcm_s16le -timecode <original start> -f mov <target>.partial
+```
+
+It ran at 4.3× real time, and frame count, timecode, audio channels and picture size matched both
+the original and Premiere's proxy. Expect about 5–6 GB per hour of footage. ProRes Proxy was
+rejected as the default because the real examples were over twice the size (14.8 GB per hour).
+
+**`check` flags:** an original with no proxy; a proxy that is missing; an unlinked `_Proxy` file.
+
+**Open:** whether our proxies attach in Premiere (§6.7, tested before this is built); Resolve, whose manual
+says names must match exactly, so `_Proxy` may not link; how many encodes to run at once.
+
+### 5.5 `transcribe`
+
+Writes out the speech in every file that has sound. Only the words: it is told nothing about slates.
+
+| | |
+|---|---|
+| **Takes** | `transcribe [path] [--model NAME]` |
+| **Saves** | one `transcript` per file |
+| **Skips** | proxies; files with no sound; files with a transcript from the chosen model |
+| **Fails per file if** | the model still fails after retries, or returns something in the wrong shape |
+
+**What it does:** makes a small mono copy of the sound (16 kHz FLAC, about 1 MB a minute), checks its length
+matches the original, sends it, and saves the result.
+
+- Each file is done alone, before any syncing. Camera and recorder often hold the same speech; that is cheap,
+  and useful for matching later.
+- All tracks in a file are mixed together. A single microphone can be added later if a line is hard to hear.
+- The F3 writes each track as its own file, `69A_001_Tr1` and `_Tr2`, so both are transcribed.
+- Speech stays in the language spoken and is never translated.
+
+**`transcript`** — *made up:*
+
+```json
+{
+  "text": "Sixty-nine apple, take one. Mark. ¿Dónde estabas? I was waiting for you.",
+  "segments": [
+    {"start": 6.2,  "end": 8.9,  "speaker": "1", "text": "Sixty-nine apple, take one. Mark."},
+    {"start": 21.4, "end": 22.6, "speaker": "2", "text": "¿Dónde estabas?"},
+    {"start": 23.1, "end": 24.8, "speaker": "3", "text": "I was waiting for you."}
+  ],
+  "words": [
+    {"start": 6.21, "end": 6.55, "text": "Sixty-nine"},
+    {"start": 6.60, "end": 6.98, "text": "apple"}
+  ],
+  "prompt_version": 1
+}
+```
+
+- **`segments` are always there.** If a model gives only words, we group them at pauses and changes of
+  speaker.
+- **`words` is `null`** when the model gives no word times. Later steps must work without it.
+- `speaker` is a label within this file only, or `null`. Speaker 1 here is not speaker 1 elsewhere.
+- **No speech:** `{"text": "", "segments": [], "words": null, "prompt_version": 1}`. This counts as finished.
+
+**`check` flags:** a file with sound and no transcript.
+
+**Cost:** this drive holds about 25 hours of sound, so roughly $5–10.
+
+### 5.6 `slate find`
+
+Finds **where** every slate is. It does not say what they read.
+
+| | |
+|---|---|
+| **Takes** | `slate find [path] [--by sound\|picture] [--model NAME]`; both by default |
+| **Saves** | one `slate_found` per slate, or one row saying there are none |
+| **Skips** | proxies; files already searched that way by the chosen model |
+| **Fails per file if** | the model fails, or names a time or frame that does not exist |
+
+**By sound** (files with a transcript): sends the transcript's segments and times to the `read` model and asks for every slate
+announcement. A model rather than fixed rules, because slates may be called in English or Spanish.
+
+**By picture** (camera clips): takes one small frame per second, lays out about 12 to a **contact sheet**, each marked with its frame number
+(§5.13), and asks the `look` model which frames show a slate. Neighbouring frames are joined into one find. The
+whole clip is searched, so slates at the end and several takes in one clip need no special handling.
+
+The two searches do not depend on each other. Files without a transcript are reported as waiting, not failed.
+
+**`slate_found`** — *made up*, two rows for `A028C001`:
+
+| source | start_s | end_s | value |
+|---|---|---|---|
+| `sound:gemini/gemini-helium` | 6.2 | 8.9 | `{"words": "Sixty-nine apple, take one. Mark."}` |
+| `picture:gemini/gemini-helium` | 3.0 | 9.0 | `{"frames": [72, 96, 120, 144, 168, 192, 216]}` |
+
+**None found:** `start_s` and `end_s` empty, value `{"none": true}`. This counts as finished.
+
+**`check` flags:** a camera clip where neither search found a slate. A sound file without one is not flagged,
+because room tone and wild tracks have none.
+
+**Cost:** 6.2 hours of video is about 1,900 sheets; the cost is unmeasured, but expected to be a few dollars. A slate shown for less than a second can fall between two frames; the sound may still
+catch it. Frame size and frames per sheet are settled in testing, since a crowded sheet can hide a small
+slate.
+
+### 5.7 `slate read`
+
+Reads each slate found: what it says, and the moment it closes.
+
+| | |
+|---|---|
+| **Takes** | `slate read [path] [--by sound\|picture] [--model NAME]`; both by default |
+| **Saves** | one `slate_read` per slate, per way of reading |
+| **Skips** | finds already used in a reading of that kind by the chosen model |
+| **Fails per file if** | the model fails, or the original is not connected |
+
+Finds within about 5 seconds of each other are treated as one slate, **whichever way they were found**. Then
+each way reads it if it can:
+
+| | By sound (any file with sound) | By picture (camera clips) |
+|---|---|---|
+| **What it says** | scene and take from the transcript's words around that point | two full-quality frames a second, all sent together (§5.13, part 4) |
+| **When it closes** | our own detector finds the spike in the original sound near the slate (part 6) | every frame, on contact sheets (part 5) |
+| **Precision** | well within a frame | the nearest frame |
+
+So a slate only heard still tells the picture reader where to look, and a slate only seen tells the clap
+detector where to listen. The clap is never searched for without a slate.
+
+**`slate_read`** — *made up*, two rows for `A028C001`:
+
+By sound, source `sound:gemini/gemini-helium`:
+
+```json
+{
+  "scene": "69A", "take": 1, "roll": null,
+  "text": "Sixty-nine apple, take one. Mark.",
+  "closes_s": 9.4127,
+  "claps": [{"at_s": 9.4127, "score": 0.94}, {"at_s": 11.0312, "score": 0.38}],
+  "finds": [812, 813],
+  "confidence": 0.9
+}
+```
+
+By picture, source `picture:gemini/gemini-helium`:
+
+```json
+{
+  "scene": "69A", "take": 1, "roll": "A028",
+  "text": "BAD FEMINIST / ROLL A028 / SCENE 69A / TAKE 1",
+  "closes_s": 9.4167,
+  "upside_down": false,
+  "finds": [812, 813],
+  "confidence": 0.95
+}
+```
+
+- `text` is exactly what was said or written. `scene` and `take` are our reading of it: `"69A"` and `1`.
+- **Anything unreadable is `null`.** The model is told not to guess. A slate that was seen but not
+  heard still gets a sound row, with a clap and no scene.
+- `finds` are the `slate_found` rows used. A new find elsewhere leads to a new reading.
+- The model is **not** shown the scene list, so it is not nudged towards a listed scene. `check` compares
+  with the list afterwards.
+- The clap time comes only from our detector, never from the model.
+- The frames and a short sound clip are kept in `work/slates/<file ID>/` for a person to check (§2.3).
+
+**Special cases**
+
+| Case | Result |
+|---|---|
+| Second sticks | the last strong clap before the scene starts is `closes_s`; the others stay in `claps` |
+| Slate at the end | read the same way; `upside_down` is true if it was held that way |
+| Soft sticks, no clap heard | sound `closes_s` is `null`; the picture gives the frame |
+| No sound (MOS) | picture only |
+
+**`check` flags**
+
+- sound and picture disagree on scene or take
+- they disagree on the closing moment by more than 2 frames
+- the slate disagrees with the recorder's own `scene_take`
+- the scene is not in the scene list, if there is one
+- neither way could read the scene
+
+**Free cross-check for English slates**, using fixed rules on the same words:
 
 ```
 SLATE    := "scene" SCENE_ID ["take"] TAKE_NUM
@@ -425,41 +796,516 @@ TAKE_NUM := <number>
 6. **Fuzzy-match against the scene list** (`strsim`, ratio ≥ 0.85). No list → accept but halve
    confidence.
 
-Constraining to a closed set turns transcription into classification. Unconstrained Whisper
-hallucinates plausible scene numbers *confidently*, and a confident wrong label is worse than
-no label.
+### 5.8 `describe`
 
-### 7.4 Per-file output
+A short description of each camera clip, for people to read and search, and a hint for grouping.
+
+| | |
+|---|---|
+| **Takes** | `describe [path] [--model NAME]` |
+| **Saves** | one `description` per camera clip |
+| **Skips** | proxies; clips already described by the chosen model |
+| **Fails per file if** | the model fails, or answers outside the fixed choices |
+
+**What it does:** takes one frame every 10 seconds, at most 12 spread across the clip, puts them on one contact sheet and asks once. It
+uses the same saved frames as `slate find`, so whichever runs second does not decode the video again. The prompt says to ignore the slate and crew.
+
+**`description`** — *made up:*
 
 ```json
 {
-  "scene": "12A", "take": 3,
-  "source": "asr",
-  "raw_text": "scene twelve apple take three",
-  "slate_word_start": 24.10, "slate_word_end": 25.40,
-  "confidence": 0.88,
-  "in_scene_list": true,
-  "word_onsets": [24.10, 24.38, 24.71, ...],
-  "transcript": "...full dialogue..."
+  "setting": "interior",
+  "time_of_day": "night",
+  "shot_size": "medium",
+  "angle": "eye level",
+  "framing": "steady",
+  "location": "small kitchen with green tiles",
+  "people": [{"looks": "woman, long dark hair, red jacket"}, {"looks": "man, grey shirt"}],
+  "summary": "Two people argue across a kitchen table at night."
 }
 ```
 
+| Field | Fixed choices |
+|---|---|
+| `setting` | interior, exterior, both, unclear |
+| `time_of_day` | day, night, dawn or dusk, unclear |
+| `shot_size` | wide, full, medium, close, insert, varies, unclear |
+| `angle` | eye level, high, low, overhead, varies, unclear |
+| `framing` | steady, changes, unclear. Frames 10 seconds apart cannot show how the camera moves |
+
+The wording of the other fields will vary between clips, so nothing should depend on two matching. Comparing clips
+directly is later work (§9.3).
+
+**`check` flags:** nothing.
+
+### 5.9 `check`
+
+Lists problems. Free, saves nothing, and works them out fresh each time.
+
+| | |
+|---|---|
+| **Takes** | `check [path]` |
+| **Prints** | one entry per problem, most serious first |
+| **Exit code** | 0 even when it finds problems; look at the list |
+
+A step that has not been run at all is one line ("transcribe: 633 files to do"), not hundreds of problems.
+
+*Made up:*
+
+```json
+{
+  "problem": "slate_sound_picture_disagree",
+  "file": "b3f1…",
+  "path": "…/DAY 21/VIDEO/A028/CLIP/A028C004_260928….MP4",
+  "at_s": [5.1, 9.8],
+  "sound": {"row": 840, "scene": "69A", "take": 4},
+  "picture": {"row": 841, "scene": "69A", "take": 1}
+}
+```
+
+Every check is listed with its command above.
+
+### 5.10 `show`
+
+Prints everything known about one file. Free, saves nothing.
+
+| | |
+|---|---|
+| **Takes** | `show <path or ID> [--kind KIND] [--all]` |
+| **Prints** | where it is, its day and device, proxies, and the current answer of each kind |
+| **Fails if** | nothing matches, or a shortened ID matches several files |
+
+`--all` adds older answers. *Partly real, shortened:*
+
+```json
+{
+  "file": "b3f1…",
+  "locations": ["/Volumes/Bad Feminist 4/MEDIA IN/01_VIDEO/DAY 21/VIDEO/A028/CLIP/A028C001_260928JN.MP4"],
+  "day": "21", "device": "Camera A",
+  "proxies": ["90cd…"],
+  "annotations": {
+    "probe": {"row": 1, "source": "ffprobe 9.1", "value": {"duration_s": 75.5, "…": "…"}},
+    "slate_read": [
+      {"row": 830, "source": "sound:gemini/gemini-helium",   "value": {"scene": "69A", "take": 1, "…": "…"}},
+      {"row": 831, "source": "picture:gemini/gemini-helium", "value": {"scene": "69A", "take": 1, "…": "…"}}
+    ]
+  }
+}
+```
+
+### 5.11 `annotate`
+
+Saves a correction from a person or an agent. Free.
+
+| | |
+|---|---|
+| **Takes** | `annotate <path or ID> <kind> <json> [--start S --end S] [--as human]` |
+| **Saves** | one annotation, with the source `agent`, or `human` with `--as human` |
+| **Fails if** | the kind is unknown, the JSON has the wrong shape, or the times are outside the file |
+
+An agent uses `--as human` only to record what a person told it. The source is only a record of
+who said it; it does not change which answer counts.
+
+*Correct a misread slate:*
+
+```
+secondsticks annotate "…/A028C004_260928….MP4" slate_read '{"scene": "69A", "take": 4}' --start 5 --end 10
+```
+
+*Say that a clip really has no slate, so `check` stops listing it:*
+
+```
+secondsticks annotate "…/A033C014_261004JJ.MP4" slate_found '{"none": true}'
+```
+
+- A slate correction needs `--start` and `--end`. It replaces both the sound and picture readings of the
+  slate at that time. Other slates in the file are untouched.
+- Fields left out keep the model's value, so correcting the take does not lose the clap time.
+- Nothing is deleted: `show --all` still lists the original readings.
+- The latest answer counts, so running `slate read --redo` on that file afterwards replaces the correction.
+
+### 5.12 `undo`
+
+Takes back everything one run saved. Free.
+
+| | |
+|---|---|
+| **Takes** | `undo` to list recent runs; `undo <run>` to take one back |
+| **Removes** | every row that run added, of any kind |
+| **Fails if** | later rows depend on it, such as transcripts of files that a scan added, or readings made from its finds. It lists the runs to undo first |
+
+```
+$ secondsticks undo
+2026-12-26T19:12:40.118Z   slate_read     18 rows, 9 files
+2026-12-26T18:04:11.220Z   transcript      9 rows, 9 files
+2026-12-26T17:50:02.904Z   scan           27 files, 27 locations, 27 probe, 8 scene_take
+```
+
+- It copies the database file first.
+- It only changes the database. Proxies, frames and other files stay where they are, and the next `scan` links those proxies again.
+
+### 5.13 Inside the commands
+
+The harder steps are separate parts with their own interface, so each can be tested and improved alone.
+Parts marked **pure** take values and return values: no files, no models.
+
+| Part | Used by |
+|---|---|
+| 1. Frame store | everything that looks at pictures |
+| 2. Contact sheet | `slate find`, `slate read`, `describe` |
+| 3. Group finds | `slate read` |
+| 4. Read the board | `slate read` |
+| 5. Find the closing frame | `slate read` |
+| 6. Clap detector | `slate read` |
+
+**Parts 4, 5 and 6 and the spoken words do not depend on each other**, so they run at the same time.
+
+**Only the command touches the database.** It reads rows, runs the parts, and saves new rows. The parts just hand
+results to each other. For `slate read`:
+
+```
+  read slate_found rows from the database
+    │
+  3. group finds            rows → list of slates
+    │
+    ├─ 4. read the board    opens the video, asks the model → scene, take, text
+    ├─ 5. closing frame     opens the video, asks the model → frame number
+    ├─ 6. clap detector     sound samples → possible claps
+    └─ spoken words         asks the model about the transcript → scene, take
+    │
+  save slate_read rows to the database
+```
+
+Frames are always named by **frame number**, never by seconds, so there is no rounding between a proxy and its
+original. A proxy is only used once its frame count is known to match (§5.4).
+
+#### Part 1: Frame store
+
+| | |
+|---|---|
+| **In** | file, frame numbers, size (`small` or `full`) |
+| **Out** | one image per frame number |
+
+- `small` is about 480 pixels wide, from the proxy if there is one. `full` comes from the original, shrunk only to
+  what the model accepts.
+- **Every image is kept** in `work/frames/<file ID>/<size>/<frame>.jpg`. Asking again returns the saved one.
+- It asks ffmpeg for all missing frames of a clip at once, since starting it for each frame is slow.
+- This is a cache, not part of the database. Deleting `work/` loses nothing but time. The file ID is the
+  fingerprint, so a saved image can never belong to a changed file.
+- For this drive, one small frame per second is about 22,000 images: a rough guess is 1 GB.
+
+#### Part 2: Contact sheet
+
+| | |
+|---|---|
+| **In** | file, a list of frame numbers |
+| **Out** | one image, such as `work/sheets/b3f1…/0-264-step24.jpg` |
+
+- Up to about 12 frames, each with its **own frame number** printed large on it. The model answers with those numbers,
+  which are used as they are.
+- A number that is not on the sheet is an error, which catches most misreadings.
+- Sheets are built from the frame store and saved too, mainly so that a person can look at them.
+- **What is shared:** `describe` needs a frame every 10 seconds, and `slate find` already has one every second.
+  The sheets differ, because they show different frames, but the frames are the same files.
+
+#### Part 3: Group finds (pure)
+
+| | |
+|---|---|
+| **In** | every current `slate_found` row of one file |
+| **Out** | a list of slates: start, end, and the finds behind each |
+
+Finds that overlap or are within 5 seconds of each other become one slate. A slate may have been heard, seen or both.
+It opens no files, asks no model and saves nothing. It only compares times:
+
+1. Sort the finds by start time. The first one starts a slate.
+2. If the next find starts no more than 5 seconds after the current slate ends, add it, and extend the slate's
+   end if the find ends later.
+3. Otherwise it starts a new slate. Repeat to the end of the list.
+
+*Made up:*
+
+- **In:** heard at 6.2–8.9 s; seen at 3–9 s; seen at 70–76 s
+- **Out:** slate 1 at 3–9 s, heard and seen; slate 2 at 70–76 s, only seen
+
+#### Part 4: Read the board
+
+| | |
+|---|---|
+| **In** | one slate from part 3, seen or only heard |
+| **Out** | scene, take, roll, exact text, upside down or not; or "no slate visible" |
+
+Take the slate's whole time plus 2 seconds either side. Send **two full-quality frames for every second** of it, as
+separate images in one question. Some will be blurred or show no slate; the model uses the ones it can read.
+
+#### Part 5: Find the closing frame
+
+| | |
+|---|---|
+| **In** | the same stretch of the clip |
+| **Out** | a frame number, or none |
+
+Put **every frame** of the stretch on contact sheets, in order, and ask in one question for the first frame where the
+sticks are shut after being open. Ten seconds at 24 fps is 240 frames, or 20 sheets.
+
+The model is not told about any clap heard in the sound, so the two times are independent and can check each
+other.
+
+**Simple on purpose.** Image models are cheap, so both parts send more than is strictly needed instead of choosing
+frames cleverly. Reduce it only if testing shows a real cost or that fewer images read better.
+
+#### Part 6: Clap detector (pure)
+
+| | |
+|---|---|
+| **In** | sound samples, sample rate, and the time range to search |
+| **Out** | possible claps, best first: `[{"at_s": 9.4127, "score": 0.94}, …]`, or an empty list |
+
+Works on the original sound at full quality, from 3 seconds before the slate to 3 seconds after, plus half a second
+before that for comparison:
+
+```
+1. Biquad high-pass at 2 kHz (RBJ cookbook, Direct Form II transposed)
+2. Envelope: rectify + one-pole smoothing, fast attack / slow release
+3. Peak-pick on the envelope
+4. Per candidate, compute:
+     attack_slope   : envelope rise over preceding 5 ms
+     crest_factor   : peak / RMS over surrounding 200 ms
+     hf_ratio       : energy above 2 kHz / below  (broadband proxy)
+     pre_silence    : RMS of preceding 500 ms vs file median
+     decay_rate     : envelope fall over following 50 ms
+5. Score. Return a RANKED LIST, never a single answer.
+```
+
+Build it directly in Rust, like everything else, and tune it against the development takes (§6). If it needs looking at,
+have it write its measurements to a file and plot those. Add frequency
+analysis only if it confuses claps with other sharp sounds.
+
 ---
 
-## 8. Stage 4 — Segmenting Continuous Rolls
+## 6. Development Space and Testing
 
-**The unit of matching is `take ↔ (file, time_range)`, not `take ↔ file.**
+A local copy of part of one real film, *Bad Feminist*, with its Premiere projects. Development never touches the
+drives and works with them unplugged. **Not created yet.**
+
+It has two halves, because the two kinds of work need different footage:
+
+| | Footage | Used to build and test |
+|---|---|---|
+| **Originals** | a few camera files, about 16 GB | `scan` on real camera files, `proxy`, attaching proxies in Premiere |
+| **Proxies** | ten complete shoot days, about 97 GB | everything else: transcripts, slates, days, matching, sync |
+
+### 6.1 Layout
+
+`~/secondsticks-dev/`, about 113 GB of a 120 GB limit. Outside the repo, because footage must never be committed, and outside
+`~/Documents`, which may sync to iCloud. The Mac had 230 GB free.
+
+```
+~/secondsticks-dev/
+├── pristine/            ← copied once, checked, then read-only
+│   ├── originals/       ← a few camera files, with their sound and existing proxies
+│   ├── days/            ← ten days: proxies as camera files, and all their sound
+│   ├── premiere/        ← the project files
+│   └── truth/           ← the answer key (§6.3)
+└── run/                 ← working copy; break it freely
+```
+
+- **`dev-setup`** copies into `pristine/`, checks each copy, and only reads from the drives.
+- **`dev-reset`** rebuilds `run/` from `pristine/`. On this Mac's disk these are instant clones that take no space
+  until changed.
+- **The existing proxies sit in two flat folders.** `dev-setup` puts each into `DAY n/roll/` using its original's path
+  in the Premiere project, so `days` can be tested.
+
+### 6.2 What to copy
+
+**Ten complete days**, because clock offsets and shooting order only make sense with a whole day. Synced takes are
+those in the answer key.
+
+| Round, day | GB | Synced takes | Why |
+|---|---|---|---|
+| 1, day 5 | 10.2 | 25 | round 1; camera and recorder clocks do not agree simply |
+| 1, day 11 | 10.7 | 23 | round 1, 3 scenes |
+| 2, day 2 | 8.3 | 45 | 6 scenes, some lavs |
+| 2, day 3 | 10.2 | 52 | 10 scenes |
+| 2, day 6 | 11.2 | 29 | many lavs |
+| 2, day 15 | 10.6 | 48 | 9 scenes, 23.976 fps |
+| 2, day 17 | 4.4 | 21 | small; good for everyday runs |
+| 2, day 20 | 10.8 | 40 | 6 scenes; originals available |
+| 2, day 21 | 11.3 | 35 | two lavs without clocks; originals available |
+| 2, day 22 | 9.7 | 16 | lavs, long recordings, two takes with doubtful sync |
+| **Total** | **97.4** | **334** | 46 scene numbers |
+
+**Originals:** the seven renamed and split-roll clips from day 23 (`A033C006`, `C007`, `C008`, `C014`, `A031C036`, `C037`,
+`A032C027`), under 5 GB, plus one take from each of days 19–23, about 10.6 GB. With them: their sound, their proxies,
+the five `BADFEM_61A`/`61B` files that say scene 24 inside, and three duplicate `BADFEM_39` files.
+
+**Premiere projects:** `BAD FEMINIST.prproj` (round 1) and `BAD FEMINIST 2 ROUND.prproj` (round 2).
+
+**All 32 days** are tested at the end by running on the editing drive itself, read-only. It holds proxies and sound for every synced
+take, so nothing more needs copying. The 22 days not copied are also the fairest test, because nothing was
+tuned on them.
+
+### 6.3 The answer key
+
+The takes were already synced by hand in Premiere. Those sequences tell us which files belong together, how they line up,
+and the scene and take.
+
+**What is there:** 816 synced takes over 32 days (9 in round 1, 23 in round 2), 113 scenes. One ordinary sequence per
+take, named `scene_take`, in a folder per scene, with one camera and one to four sound files. The edit then uses them as
+multicam clips.
+
+**How it is read:** the project file is compressed XML. For each clip in a sequence, take its start on the timeline and its in-point
+in the file. The offset (§9.5) is the sound file's start on the timeline minus the camera's, corrected for in-points.
+*Real,* scene 68 take 2, day 22:
+
+| File | Starts at (s) | Offset (s) |
+|---|---|---|
+| `A029C006_260930BL.MP4` | 7.167 | |
+| `68_002_Tr1.WAV` | 0.000 | −7.167, recorder first |
+| `00453_Lav2-41.WAV` | 7.042 | −0.125 |
+| `00412_Lav1-57VO.WAV` | 6.958 | −0.208 |
+
+**How far to trust it.** Each pair was compared by matching the sound itself:
+
+| Result | Takes |
+|---|---|
+| every sound file confirmed | 718 |
+| some confirmed | 32 |
+| only the clocks agree | 42 |
+| not confirmed | 19 |
+| probably wrong | 5: `130_3`, `17B_4`, `46_3`, `142B_1`, `62A_1` |
+
+- **It is only good to about 2 frames.** Editors sync to whole frames; half of the confirmed ones are within 17 ms and 99% within 84 ms.
+  So a result within 2 frames counts as right, and the key cannot show whether we do better than that.
+- Use confirmed takes for scoring. A person should look at the 5 doubtful ones; they are also a good test of whether we notice bad sync.
+- **Scene and take come from the sequence names, not from recorder tags,** which match them in only 588 of 792 takes.
+  They have not been compared with the slates themselves.
+- Nine names in round 2 appear twice, so a take is identified by its day as well.
+
+A first extraction exists and gave these numbers. `dev-truth` will redo it as a script in the repo and save the result in
+`truth/`, never in the repo.
+
+### 6.4 What is scored
+
+| Question | Compared with the key |
+|---|---|
+| **Slates** | is each clip's scene and take right, by sound, by picture, and together? |
+| **Offsets by day** | is each recorder's clock offset within a few seconds of what its synced takes show? |
+| **Matching** | are the right files grouped? Count both missed and wrong files |
+| **Sync** | how many are within 2 frames? |
+| **Honesty** | of the ones that are wrong, how many did `check` flag? |
+
+The last matters most: a wrong answer that was flagged costs a minute, one that was not costs trust in everything else.
+
+**Running on proxies.** The proxies here stand in for camera files that are on other drives, so:
+
+- A setting, `proxies_as_originals: true`, makes `scan` treat a `_Proxy` file as the original when its original is
+  not known. Otherwise every command would skip it (§5.4). It also helps anyone working away from the main drive.
+- **A proxy's recorded date is when the proxy was made**, not the shoot. Its timecode is the original's, so `days` uses the timecode as the
+  camera's clock and the folder for the day.
+- Slates are harder to read on a proxy than on a 4K original, so results should be no worse on originals. Compare the two on the few
+  originals copied.
+
+### 6.5 Choosing models
+
+On the development footage, once `scan` and both Gemini adapters exist.
+
+**Transcription.** About 15 short clips: English, Spanish, mixed, boom, lav, noisy camera sound, slates, and one
+without speech. Run `gemini-transcribe-1`, `gemini-helium` and the larger `gemini-4-neon`. Someone who
+speaks both languages corrects one transcript per clip by ear, starting from different models across the clips so none is favoured.
+Compare wrong words by language, slate numbers, words invented over silence, time error and cost.
+
+Gemini 4 did better than an older Gemini transcription model on the user's other projects, in less common
+languages. This film is English and Spanish and that model has been replaced, so it needs testing again.
+
+**Slates.** Compare models, and later a local agent, on slates found, slates missed, and scene and take read
+correctly. Also use this to settle frame size and frames per sheet.
+
+A confident wrong slate is worse than none, so those count most.
+
+### 6.6 Automated tests
+
+- **Every command, twice:** the second run adds no rows and makes no paid calls.
+- **`scan`:** rename, move, copy, delete, restore and replace files between scans, including one of two copies.
+  Annotations must stay attached.
+- **`undo`:** after any command, the database matches a copy made before it; refused when later rows depend on it.
+- **`days`:** a changed clock mid-day, too few clips, a device with no clock, clips that cross midnight.
+- **`proxy`:** interrupt an encode, delete a proxy, two originals with one name, no sound, a rotated clip.
+- **Slates:** second sticks, slate at the end, soft sticks, no sound, several slates in one clip, no slate.
+- **Clap detector:** a generated clap at a known position, found to within one sample.
+- **Failures:** damaged and empty files, WAVs with no metadata, a model that returns nonsense or refuses.
+- **ffmpeg can report success after writing a truncated file.** Always compare the output's length with the
+  original's, and fail if they differ by more than a frame.
+
+### 6.7 Testing proxies in Premiere
+
+The project copy is a duplicate of the round 2 project and refers to all 169 clips on the footage
+drive. It stores **absolute paths** to the real drives, so if they are connected it will open the
+real media. To keep the test isolated:
+
+- Work on the copy in `run/premiere/`. Never open the crew's project files.
+- **Eject the footage and editing drives first.**
+- Turn off "Write XMP ID to Files on Import", which writes into media files.
+- Most of the film will be offline. That is expected.
+
+What to find out:
+
+1. Does the project open on its own? It came from inside a Premiere Production.
+2. Can the copied clips be relinked to `run/originals/`?
+3. **Can our proxies be attached in place of the existing ones?**
+4. Does attaching one find the rest, including across subfolders? If not, use a flat folder
+   (§5.4).
+5. With proxies on and then off, do picture, audio and existing cuts stay lined up?
+6. Repeat 3–5 in a new, empty project, which is how a new film would start.
+
+This needs a person at Premiere. Record the answers here.
+
+### 6.8 Order of work
+
+1. Write `dev-setup`, `dev-reset` and `dev-truth`; create the space.
+2. Build `init`, `scan`, `show`, `check`, `annotate` and `undo`. Test on both halves.
+3. Make a few proxies by hand with the §5.4 command and do the Premiere test. Then build `proxy`.
+4. On proxies: `days`, `transcribe` (choose the model, §6.5), `slate find`, `slate read`, `describe`, adding
+   their checks to `check`. Score slates and offsets.
+5. Design and build matching and sync, scored against the key.
+6. Run everything on all 32 days from the editing drive.
+
+---
+
+## 7. Technical Setup
+
+- **Rust** (stable, 1.80+), one binary for Apple Silicon and Intel Macs, with a short `sticks` alias. Installed with Homebrew.
+- **ffmpeg and ffprobe 6.0 or newer**, checked at startup.
+- **Libraries:** `rusqlite`, `blake3`, `clap`, `serde`, a maintained YAML reader (`serde_yaml` is no longer maintained), `reqwest`, `tokio`, `rayon`, `biquad`, `strsim`,
+  `quick-xml`, `thiserror`, `anyhow`, `tracing`.
+- **Not used:** `symphonia` (we read WAV files ourselves), `dasp-rs` (breaks single-binary builds).
+- WAV sound is read natively: 24-bit and **32-bit float**, which every recording on the surveyed drive uses. Other
+  formats go through ffmpeg.
+- ffmpeg work and model calls have separate limits on how many run at once.
+
+**Use:** run it each night on that day's footage, so a problem such as mumbled take numbers is found while there
+are shoot days left to fix it.
+
+---
+
+# Part 2 — Later work
+
+**Still needed for a good catalog:** §8 and §9, including sync and the script. **After it:** §10 and §11. Expect all of it to
+change once Part 1 has run on real footage.
+
+## 8. Segmenting Continuous Rolls
+
+**The unit of matching is `take ↔ (file, time_range)`, not `take ↔ file`.**
 
 Devices differ in rolling discipline. The Zoom may stop and start per take while a Rode lav
 rolls continuously across eight takes. A naive file-to-file join cannot express this.
 
 For each audio file, produce **segments**:
 
-1. Seed boundaries at every detected clap (§6.2).
+1. Seed boundaries at every slate found (§5.6), at its clap where there is one.
 2. Refine using sustained silence (>3 s below the file's noise floor + 6 dB).
-3. Cross-check against verbal slate positions from §7 — a segment should contain at most one
-   slate announcement.
-4. A file with exactly one clap and no long internal silence is a single segment spanning the
+3. A segment should contain at most one slate.
+4. A file with exactly one slate and no long internal silence is a single segment spanning the
    whole file (the per-take case).
 
 Emit segments as first-class objects with `(file, start_sample, end_sample)`. Everything
@@ -467,45 +1313,21 @@ downstream operates on segments.
 
 ---
 
-## 9. Stage 5 — Matching
+## 9. Matching
 
-This is the core of the tool. Prior art is real but solves a *harder* problem: the literature
-(SyncSink/Panako, Six & Leman 2015; Google's minimum-spanning-tree approach) aligns unordered
-user-generated video from strangers' phones. We have three structural advantages they don't:
-**slates, per-device monotonic ordering, and a known scene list.** Use their machinery,
-constrained heavily by ours.
+Deciding which files belong to the same take. **To be redesigned.** Likely direction:
 
-### 9.1 Bootstrap clock models
+1. Pair files that overlap in time, using the clock offsets from `days` (§5.3). One long recording can pair with
+   several clips.
+2. Check each pair with slates. Agreement is accepted, disagreement is flagged.
+3. Place devices with no clock, such as the lavs, by slate, file order, length and dialogue.
+4. Ask a person about the rest.
 
-1. Collect **anchor matches**: takes where two or more independent devices produced the same
-   parsed slate label with high confidence.
-2. For each device, robustly fit `t_true = a·t_device + b` against the anchors, where
-   `t_device` comes from `bext.TimeReference` / `OriginationTime`. Use Theil–Sen or RANSAC —
-   ordinary least squares will be wrecked by a single bad anchor.
-3. `b` is the device's clock offset; `a` captures drift.
-4. Apply to every un-anchored segment to produce a predicted true-time window.
+Results relate several files to each other, so they need their own table, not annotations.
 
-**Confident matches teach you the clock; the clock then resolves the ambiguous ones.** This
-typically narrows candidates from hundreds to a handful before any content comparison runs.
+### 9.1 Matching by dialogue
 
-Devices lacking usable `bext` timestamps get no clock model — they rely on ordering and content
-alone. Note this in their confidence.
-
-### 9.2 Pairwise evidence channels
-
-For each candidate segment pair, compute independent scores. Combine with weights tuned against
-the golden manifest (§13).
-
-**(a) Slate label agreement** — strongest signal. Both parsed the same `(scene, take)`.
-
-**(b) Onset-envelope correlation** — compute a coarse energy envelope (~50 Hz frames, i.e. 20 ms),
-normalize, cross-correlate. This is what PluralEyes-class tools actually use rather than raw
-waveform, and it is robust across wildly different microphones because it encodes *when* sound
-happens rather than what it sounds like. Peak sharpness (peak-to-average ratio of the
-correlation function) is the confidence measure.
-
-**(c) Word-onset timing fingerprint** — the strongest tool for this specific problem, and
-essentially free since ASR already ran. Take the word onset sequence from each segment, find the
+**Word timing** — a strong tool for this problem, and free once transcripts exist. Take the word onset sequence from each segment, find the
 constant offset maximizing alignment, score by fraction of words matching within ~150 ms.
 
 Why it works where other methods fail:
@@ -515,224 +1337,129 @@ Why it works where other methods fail:
   of a scene contain identical words. But delivery timing differs between takes. The
   inter-onset interval sequence is effectively a performance fingerprint.
 
-Caveat: Whisper word timestamps derive from cross-attention and are imprecise (±50–100 ms), so
+Caveat: this needs word times (§5.5), and their accuracy is unmeasured until the test in §6.5, so
 keep tolerance generous and require enough words (≥20) before trusting the score.
 
-**(d) Transcript text similarity** — identifies *scene*, not take. Useful for narrowing, never
-for final take assignment.
+### 9.2 Matching by order
 
-**(e) Duration similarity** and **(f) clock-model bracket proximity** — cheap priors.
+For a device with no clock, line its files up with the camera's in order, allowing gaps on both sides: the device
+was off for a take, or recorded something the camera did not. One wrong slate is then outvoted by its
+neighbours. Needleman–Wunsch alignment does this.
 
-### 9.3 Monotonic sequence alignment
+### 9.3 Comparing neighbouring clips
 
-For each device, align its segment sequence against the camera's clip sequence using
-Needleman–Wunsch-style dynamic programming, with gaps allowed on **both** sides:
+Compare each camera clip with the next one from the same camera, in shooting order. That is about 170
+comparisons for the drive surveyed, not every clip against every other, and needs no clocks to agree
+between devices. Put frames from both clips on one sheet and ask: same camera setup, and if not, what
+changed?
 
-- gap in device sequence = device was off for that take
-- gap in camera sequence = device recorded something the camera didn't (wild track, room tone)
-
-Substitution cost = inverse of the combined pairwise score from §9.2.
-
-**This is a global error-correcting code.** If one clip's slate reading says take 7 where it
-should say take 1, every neighbor disagrees and the ordering constraint out-votes it. A single
-DP pass will fix more errors than any amount of per-file threshold tuning.
-
-Weight each device's ordering reliability by the monotonicity check from §5.4.
-
-### 9.4 Global consistency
-
-Some device pairs never overlap directly (device C rolled only on scenes 1–4, device A only on
-5–9, both overlapped B). Build a graph: nodes = segments, edges = pairwise offsets with
-confidence weights. Solve with a **minimum spanning tree** over the confidence-weighted graph
-to propagate a globally consistent solution — this is the approach Google's multi-signal
-synchronization work found dramatically faster than belief propagation at equivalent accuracy.
-
-Optionally validate with 3-clique consistency: for any triangle A–B–C, offsets should satisfy
-`offset(A,B) + offset(B,C) ≈ offset(A,C)`. Violations indicate a bad edge.
-
-### 9.5 Confidence and escalation
-
-| Situation | Action | Confidence |
+| Framing | Slate | Likely meaning |
 |---|---|---|
-| ≥2 devices agree on label, ordering consistent | accept | 0.95+ |
-| 1 device labeled, ordering + clock consistent | accept, mark `single_source` | 0.75 |
-| Labels conflict, ordering resolves | accept ordering, flag | 0.60 |
-| Labels conflict, ordering ambiguous | **escalate to Phase 2** | — |
-| No label anywhere on a camera clip | **escalate to Phase 2** | — |
-| Phase 2 also fails | flag for human review | — |
+| same | same setup, next take | normal |
+| changed | new setup | normal |
+| changed | same setup | slate not updated? flag |
+| same | new setup | slate wrong or misread? flag |
+| same | missing or unreadable | probably another take of the previous setup |
 
-Additional sanity checks: take numbers within a scene should be roughly sequential in recording
-order; duplicate `(scene, take)` across camera clips flags both; the verbal slate should fall
-within ~5 s before the detected clap.
+Flag, never correct: a moving camera or a small reframe can look like a new setup.
 
-The whole purpose of the confidence score is telling the editor **which 15% to look at**, so it
-must be honest. Never inflate.
+**Embeddings** (a vector per clip, compared by similarity) are a later option for searching a whole
+film for shots that look alike. They are not needed for comparing neighbours, give a score without a
+reason, and can be made from the proxies at any time.
+
+### 9.4 Confidence
+
+A score exists to tell the editor which few takes to look at, so it must be honest. Never inflate it to make a run
+look clean. Take numbers within a scene should mostly rise in recording order, and the same scene and take on
+two camera clips flags both.
+
+### 9.5 Sync
+
+```
+offset_seconds = clap position in the camera file − clap position in the sound file
+```
+
+Both are positions within their own file. **Positive means the camera rolled first.** With no clap in the
+sound, use the frame where the sticks close, and say so.
+
+**Without a usable clap: match the sound itself.** Compare the camera's own sound with the recorder's and find the
+shift where they fit best. The user has built this on another project and it worked well, so reuse what was learned
+there. Not needed yet, but likely an easy addition:
+
+- It fills in takes with no clap: soft sticks, a missed slate, a slate only one device caught.
+- It can check a clap: both methods should give the same shift.
+- The clock offsets (§5.3) keep it small. It compares only files already thought to belong together, and
+  searches only a few seconds either way, not a whole day against a whole day.
+- It needs camera sound, so it cannot help silent clips.
+- Record which method gave each result, and flag weak matches.
+
+### 9.6 The script
+
+> **Stub.** A process of its own, to design later. It runs after matching and before the catalog is finished.
+
+The script is both a check on everything and another source of information:
+
+- **Check:** do the scenes on the slates exist in the script, and does what was said match that scene?
+- **Fill gaps:** dialogue can suggest the scene of a file whose slate is missing or unreadable. It gives the scene, not
+  the take.
+- **Coverage:** which scenes have no footage?
+- **Help earlier steps:** character names for transcription, and the scene list that `check` uses, could both come from it.
+
+Like everything else, it suggests and flags; it does not overrule a slate or a person.
+
+To settle then: file formats (PDF, Final Draft, Fountain), script revisions, how scene numbers on the slate
+relate to the script's (69A may be a shot of scene 69 or a scene of its own), improvised lines, and lines in
+two languages.
 
 ---
 
-## 10. Phase 2 — Visual Fallback
+## 10. Left Out for Now
 
-Fires only on segments escalated by §9.5. Expected trigger rate 5–15%, but **measure it on your
-own footage** — it depends entirely on crew slate discipline.
-
-Cases that require it: silent slates, MOS with a visible board, noisy exteriors where wind
-buries the announcement on *every* device simultaneously (the failure mode redundancy doesn't
-protect against), and verbal/written mismatch where the AC says one number and writes another.
-
-### 10.1 Frame source
-
-Prefer a camera-generated proxy (§5.5); otherwise the original. Either is fine — you only ever
-decode ~30 seconds, never a whole file. `-ss` before `-i` for fast seek.
-
-Frame equivalence between proxy and original holds because both are CFR with identical duration
-and frame rate, verified in §5.5–5.6.
-
-### 10.2 Clap-anchored extraction
-
-When a clap was found in the scratch track at time `T`, the slate is held still and legible in
-the second *before* the sticks close. During the swing it is motion-blurred; after, it's pulled
-from frame.
-
-```bash
-ffmpeg -ss <T-1.5> -i <source> -t 1.3 -vf "scale=1280:-2" -q:v 3 \
-  work/frames/<stem>/%03d.jpg
-```
-
-Select 5 frames, ranked by sharpness (variance of the Laplacian). **Frame selection is the hard
-part of slate OCR, and the clap detector solves it for free.**
-
-**No-clap path** (soft sticks, MOS) — two-stage:
-
-- **A, cheap detection:** first 30 s at 1 fps, 640 px, `-q:v 8`. Send all ~30 frames in **one**
-  VLM call asking only *which contain a slate*. Detection is easy at low quality.
-- **B, expensive reading:** re-extract hits at native rate and full resolution, then run 10.3.
-
-If the head yields nothing, repeat on the last 30 s for a tail slate.
-
-### 10.3 VLM prompt
-
-`accounts/fireworks/models/qwen3-vl-8b-instruct`. 8B is sufficient — slate lettering is large,
-high-contrast block text. Send 5 frames in one request, base64, 1280 px long edge.
-
-```
-You are reading a film production clapperboard (slate) from frames of a single take.
-
-Valid scene identifiers for this production are:
-1, 2A, 2B, 12, 12A, 47, ...
-
-Return ONLY a JSON object, no prose, no markdown fences:
-{
-  "scene": "<one of the valid identifiers, or null>",
-  "take": <integer or null>,
-  "roll": "<string or null>",
-  "slate_visible": <bool>,
-  "inverted": <bool>,
-  "legible": <bool>,
-  "confidence": <float 0-1>
-}
-
-Notes:
-- The slate may be upside down (a tail slate). Read it anyway and set "inverted": true.
-- If no slate is visible in any frame, set "slate_visible": false and all fields null.
-- Do not guess a scene identifier absent from the valid list. Return null instead.
-```
-
-`temperature: 0`, `response_format: {"type":"json_object"}`. Concurrency 10–20.
-
-### 10.4 Re-enter matching
-
-VLM output is another evidence channel. Feed it back into §9.2 as a high-weight label source and
-re-run §9.3–9.5 for the affected region. Do not treat it as final truth — a VLM reading that
-contradicts a strong monotonic ordering should still lose.
+- **Listening for slates** the transcript missed, with an audio model. Add it to `slate find` if too many are missed.
+- **Clap search with no slate nearby.** A spike alone could be a door. If matching pairs an unlabelled file, look
+  for its clap at the matching time.
+- **Organising files into folders:** compare the current tree with the wanted one, preview, apply, and undo singly
+  or together. Never renaming.
+- **Offload reports.** Resolve 21 writes an `.mhl` and `md5sums.txt` per cloned folder. Reading them could prove
+  an offload was exact.
+- **Sony camera XML files**, which hold extra camera details.
+- **Camera RAW** (BRAW, R3D), which ffmpeg cannot decode. Use camera-made proxies if they exist.
+- **Variable frame rate.** `scan` reports it, and proxies and sync refuse it: it causes slow drift that looks like bad sync.
+  If ever needed, convert to a constant rate before ingest.
 
 ---
 
-## 11. Stage 6 — Sync and Emit
+## 11. Into Premiere
 
-### 11.1 Offset computation
+### 11.1 The plugin
 
-For each camera clip / audio segment pair in a matched take:
+**A separate module: a Premiere plugin** that reads an export of the catalog and builds the project from it: bins,
+attached proxies and synced takes. Not designed yet. To find out first: what Premiere's current plugin
+interface can do, above all attaching proxies and placing clips.
 
-```
-offset_seconds = clap_position_in_camera_file − clap_position_in_audio_segment
-```
+If the plugin works, the XML route below is not needed for Premiere, though it may still serve Resolve. It is kept
+until then.
 
-Both are **within-file** positions at native sample rate. No cross-correlation. Exact.
 
-Positive offset = recorder rolled first (the usual case).
+The export code exists and works from an older manifest format. It predates the database and needs revising.
 
-Where no clap exists on one side (soft sticks), fall back to the §9.2(b) envelope correlation
-offset and mark `sync_method: "envelope"` with reduced confidence.
+**Known problems in that code:**
 
-### 11.2 Frame quantization
+- Every camera is placed at frame 0, so a second camera cannot be synced.
+- A camera clip can hold only one take, and clips are looked up by filename.
+- The early `scan` fills in missing values with defaults, stops entirely at one variable frame rate file, and saves nothing.
+  Replace it, do not extend it.
 
-FCP7 XML positions are integer frames. Rounding costs up to half a frame — 21 ms at 24 fps.
-Acceptable for most work, marginal for tight lip sync.
+### 11.2 Whole frames
 
-- `dailies.xml` carries frame-rounded positions; log the rounding error per clip.
-- `manifest.json` carries the exact sample offset.
-- `--render-synced` writes pre-slipped audio copies into `.secondsticks/out/synced_audio/` — **new
-  files**, originals untouched.
+The XML can only place things on whole frames, which costs up to half a frame: 21 ms at 24 fps. The exact offset is
+kept, and the rounding is always reported. An option could write shifted copies of the sound for exact sync, never
+touching the originals.
 
-Always report quantization error; never hide it.
+### 11.3 `manifest.json`
 
-### 11.3 `manifest.json` (source of truth)
-
-```json
-{
-  "version": "2.0",
-  "generated": "2026-07-25T14:03:00Z",
-  "root": "/Volumes/SHOOT/DAY_03",
-  "devices": [
-    {
-      "id": "zoom-F6-0041",
-      "originator": "ZOOM F6",
-      "files": ["ZOOM0041_Tr1.wav", "ZOOM0042_Tr1.wav"],
-      "clock_model": {"a": 1.0000023, "b": -412.88, "anchors": 27, "residual_ms": 340},
-      "monotonic": true
-    }
-  ],
-  "segments": [
-    {
-      "id": "seg-0031",
-      "file": "ZOOM0041_Tr1.wav",
-      "device": "zoom-F6-0041",
-      "start_sample": 0, "end_sample": 5760000,
-      "scene": "12A", "take": 3,
-      "clap": {"sample": 987654, "seconds": 20.5761, "confidence": 0.91},
-      "asr": {"scene": "12A", "take": 3, "confidence": 0.88},
-      "word_onsets": [24.10, 24.38, "..."],
-      "confidence": 0.95
-    }
-  ],
-  "clips": [
-    {
-      "filename": "A001C0023_250714_R1AB.mov",
-      "duration": 132.416, "fps": "24000/1001",
-      "scene": "12A", "take": 3,
-      "clap": {"sample": 1234567, "seconds": 25.7191, "confidence": 0.94},
-      "asr_scratch": {"scene": "12A", "take": 3, "confidence": 0.90},
-      "vlm": null,
-      "phase2_triggered": false,
-      "confidence": 0.96
-    }
-  ],
-  "takes": [
-    {
-      "scene": "12A", "take": 3,
-      "camera": ["A001C0023_250714_R1AB.mov"],
-      "segments": ["seg-0031", "seg-0032"],
-      "offsets": {"seg-0031": 5.1430, "seg-0032": 5.1430},
-      "offsets_frames": {"seg-0031": 123},
-      "quantization_error_ms": 8.2,
-      "sync_method": "clap",
-      "evidence": ["asr:zoom", "asr:scratch", "ordering"],
-      "confidence": 0.96
-    }
-  ],
-  "unmatched": {"wild": [], "mos": [], "unidentified": []}
-}
-```
+A readable export for other tools, made on demand and never edited. The current shape is in
+`src/core/model.rs` and will change once takes are designed.
 
 ### 11.4 `dailies.xml` — FCP7 XML (xmeml)
 
@@ -798,7 +1525,7 @@ sequence, so bin organization comes free.
 
 - Video at `start=0`, `in=0`.
 - Audio at `start = round(offset_seconds × fps)`.
-- If a computed `start` is **negative** (camera rolled first), set `start=0` and trim the source
+- If a computed `start` is **negative** (the recorder rolled first), set `start=0` and trim the source
   in-point instead: `in = round(−offset_seconds × fps)`. Never emit negative `start`.
 - One audio track per segment. Each lav gets its own track.
 - Absolute percent-encoded `file://` URLs.
@@ -833,138 +1560,24 @@ scene/take is visible before importing anything. **Sidecars only** — never wri
 ### 11.7 `review.html`
 
 Served by an embedded `axum` server (`rust-embed` for assets) — one binary, no build step. For
-every `needs_review` item show: the best slate frame if Phase 2 ran, every device's ASR reading
+every `needs_review` item show: the slate frame if one was found, every device's ASR reading
 side by side with disagreements highlighted, the transcript snippet, the proposed label
-(editable), and the ordering context (neighboring takes) so the human can see why the DP
-disagreed.
+(editable), and the ordering context (neighboring takes) so the person can see why it was
+flagged.
 
-Corrections write back to `manifest.json`. Re-run `secondsticks emit` to regenerate the XML.
-**Human correction is a metadata edit, never a timeline edit** — the whole payoff of keeping the
-manifest as source of truth.
-
----
-
-## 12. Performance and Cost
-
-**Audio-only is dramatically cheaper than v1**, because frame extraction — previously the
-dominant cost — now runs on ~10% of clips instead of all of them.
-
-| Stage | Driver | Strategy |
-|---|---|---|
-| Probe + bext parse | process spawn, I/O | batch; cache on (path, size, mtime) |
-| Audio normalize | I/O | `-vn` skips video decode; rayon across cores |
-| Clap detect | CPU | native-rate samples, streamed in blocks; rayon |
-| ASR upload | network | 16k mono FLAC ≈ 1 MB/min, ~17× smaller than raw |
-| ASR inference | API | 8–16 concurrent; ~200× real time |
-| Matching | CPU | DP + MST, negligible |
-| Phase 2 | CPU + API | only escalated clips |
-
-**Per 100 takes** (2 min average, 3 audio devices + scratch, ~10% Phase 2):
-
-- ASR: ~13 hrs audio × $0.04/hr = **$0.53**
-- VLM: ~10 clips × 5 frames ≈ **$0.02**
-- **Total: ~$0.55.** A full feature runs $3–5.
-
-**Wall clock: 8–12 minutes per 100 takes**, down from 15–30 in v1.
-
-Two independent concurrency limits: a rayon pool sized to CPU count for ffmpeg and DSP, and a
-separate tokio semaphore for API calls. They must not contend.
-
-**Cache every stage** to `.secondsticks/cache/<stage>/<key>.json`. Re-running after a crash or a
-single correction must not re-transcribe the other 299 files.
-
-### Operating cadence
-
-Run **nightly, per shoot day** (40–60 takes, under 10 minutes) rather than once at wrap. The
-value isn't throughput — it's discovering on day three that the 2nd AC mumbles take numbers or
-the exterior wind is burying every slate, while twelve shoot days remain to fix the convention.
+Corrections are saved with `annotate` (§5.11). Re-run `secondsticks emit` to regenerate the
+XML. **Human correction is a metadata edit, never a timeline edit** — the whole payoff of keeping
+the store as source of truth.
 
 ---
 
-## 13. CLI
+## Appendix — Reading on sound matching
 
-```
-secondsticks scan   <folder>                      # inventory + VFR gate; no API calls, no cost
-secondsticks run    <folder> --script scenes.txt  # full pipeline
-secondsticks review <folder>                      # localhost review server
-secondsticks emit   <folder> --format xmeml,csv,xmp
-```
+For §9.5. Known weak spots of matching whole shoot days by sound alone are lavs as the reference and
+repeated takes of the same dialogue; Syncaila's own documentation suggests splitting projects because of the second.
+Comparing only likely pairs avoids most of this.
 
-Twelve characters is a lot to type nightly. Install a `sticks` symlink alongside the primary
-binary (the Homebrew formula should create both), and keep `secondsticks` as the canonical name
-for the package, repo, and docs.
-
-```
---script PATH          Valid scene list (strongly recommended)
---no-phase2            Audio only; flag rather than escalate
---phase2-threshold F   Confidence below which visual fallback fires (default 0.7)
---fps-override RATE
---render-synced        Pre-slipped audio copies for sub-frame accuracy
---emit-xmp
---keep-work
---concurrency N        API concurrency (default 12)
---dry-run              Report planned work and estimated cost; make no calls
---force-stage STAGE
-```
-
-`--dry-run` must print estimated cost before spending anything.
-
----
-
-## 14. Testing
-
-1. **Synthetic fixtures.** Video with a known-position synthetic clap plus an audio file with the
-   same clap at a different offset. Assert recovered offset matches ground truth to within one
-   sample.
-2. **Matching fixtures.** Construct multi-device scenarios: device off for takes 3–5; one device
-   rolling continuously across eight takes while another goes per-take; a wild track with no
-   camera counterpart; duplicate take numbers. Assert correct grouping and gap placement.
-3. **Convention fixtures.** Second sticks, tail slate, soft sticks, MOS.
-4. **Ordering repair.** Inject a wrong label mid-sequence; assert the monotonic DP corrects it.
-5. **Golden manifest.** One real shoot day, hand-verified, checked in as the regression target.
-   This is also where §9.2 evidence weights get tuned.
-6. **Idempotency.** Run twice; assert byte-identical manifest and zero API calls on run two.
-7. **Emitter validation.** Round-trip `dailies.xml` through both Premiere and Resolve; confirm
-   bins, naming, and sync within one frame.
-8. **Failure injection.** Corrupt audio, zero-length files, missing scene list, API 429 storms,
-   VFR files, WAVs with no `bext`. All must fail loudly and specifically.
-
-### The ffmpeg truncation trap
-
-ffmpeg can **exit 0 having written truncated output** when it hits a damaged region mid-file. On
-a decode used for clap position, silent truncation shifts the timeline and corrupts sync in a way
-that looks like a bad take rather than a bug. **Always verify output duration against probed input
-duration and fail on a discrepancy exceeding one frame.**
-
----
-
-## Appendix A — Why not waveform cross-correlation
-
-Existing tools (Syncaila, the late PluralEyes, Resolve's built-in) brute-force correlate
-waveforms across the whole shoot day. That approach degrades badly when the reference is a
-body-worn lav rather than a boom, confuses itself on repeated takes of identical dialogue
-(Syncaila's own docs recommend splitting projects to mitigate this), and yields frame-accurate
-rather than sample-accurate results.
-
-Deriving the label first and the offset from a single sharp transient replaces a search problem
-with a join. More accurate and far cheaper.
-
-Prior art worth reading: **SyncSink / Panako** (Six & Leman, "Synchronizing Multimodal Recordings
-Using Audio-To-Audio Alignment", 2015 — GPL, so read it, don't vendor it), Wang's 2003 landmark
-fingerprinting paper, and Google's minimum-spanning-tree approach to multi-signal
-synchronization. All solve a harder version of this problem: unordered captures with no slates,
-no ordering, no scene list.
-
-## Appendix B — Variable frame rate
-
-VFR breaks proxy↔original frame equivalence and frame-based XML offsets, producing creeping
-drift. Detection is implemented (§5.6) and aborts the run. Remediation if ever needed:
-`ffmpeg -fps_mode cfr -r <rate>` before ingest, treating the transcode as the new original.
-Deliberately out of scope.
-
-## Appendix C — Camera RAW
-
-ffmpeg cannot decode Blackmagic BRAW or RED R3D. Mitigations, in order: (1) audio-first means
-Phase 2 rarely fires, so this affects only a small subset; (2) use camera-generated proxies
-found in §5.5; (3) failing both, the BRAW SDK or REDline CLI would be required. Detect and
-report clearly. Out of scope for v1.
+- **SyncSink / Panako** (Six & Leman, "Synchronizing Multimodal Recordings Using Audio-To-Audio Alignment", 2015).
+  GPL: read it, do not copy its code.
+- Wang's 2003 paper on audio fingerprinting.
+- Google's work on synchronising many recordings of one event.

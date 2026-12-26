@@ -32,7 +32,7 @@ pub struct Device {
     pub id: String,
     pub originator: Option<String>,
     pub files: Vec<String>,
-    /// Whether the device's file ordering signals agreed (plan §5.4).
+    /// Whether the device's file ordering signals agreed (plan §9.2).
     pub monotonic: bool,
 }
 

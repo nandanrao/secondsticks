@@ -35,7 +35,7 @@ playback in one timeline is the failure mode.
 Premiere-generated proxies match the original's duration and frame rate. That equivalence
 is what keeps a frame-based offset valid across the proxy toggle. Variable frame rate
 breaks it — the proxy's frame timing diverges from the original's, and sync drifts as the
-take plays. Plan §5.6 aborts the run on VFR rather than compensating; that gate is what
+take plays. Plan §10 refuses VFR rather than compensating; that gate is what
 makes steps 4–6 safe, not just an XML detail.
 
 ### Where the tool's job ends

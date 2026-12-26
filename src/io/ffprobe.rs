@@ -21,14 +21,14 @@ pub struct Probe {
     pub height: u32,
     /// `r_frame_rate`, as a rational string.
     pub fps: String,
-    /// `avg_frame_rate` — compared against `fps` for the VFR gate (plan §5.6).
+    /// `avg_frame_rate` — compared against `fps` for the VFR gate (plan §5.2).
     pub avg_fps: String,
     pub sample_rate: u32,
     pub channels: u16,
 }
 
 impl Probe {
-    /// Plan §5.6: r_frame_rate vs avg_frame_rate differing by >0.1% means VFR.
+    /// Plan §5.2: r_frame_rate vs avg_frame_rate differing by >0.1% means VFR.
     pub fn is_vfr(&self) -> bool {
         if self.kind != Kind::Camera {
             return false;
@@ -55,7 +55,7 @@ fn rational(s: &str) -> Option<f64> {
 
 /// Verify ffprobe is present and >= 6.0. Flag semantics changed at 6
 /// (`-vsync` -> `-fps_mode`); a stale 4.x behaves subtly differently rather
-/// than erroring, so fail loudly here (plan §3).
+/// than erroring, so fail loudly here (plan §7).
 pub fn check_version() -> Result<String> {
     let out = Command::new("ffprobe")
         .arg("-version")

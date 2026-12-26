@@ -1,15 +1,13 @@
 # secondsticks
 
-A pre-NLE dailies pipeline for no-budget independent fiction. Given a folder of camera
-originals and separately-recorded audio, it identifies scene/take for every file, groups
-them into takes across devices, and computes sample-accurate sync offsets from the clap
-transient — with **no timecode jam**. Output is importable by Premiere and Resolve.
+A dailies tool for independent fiction films. It catalogs everything shot, learns about each file in
+simple separate layers (details, speech, slates, descriptions), with **no timecode**. It is a set of
+small commands that share one database per film, run by an agent with a person checking. The job ends at
+a good catalog: every file labelled, grouped into takes, synced and checked against the script. A separate Premiere plugin will read an export of it (plan §11).
 
-**Read `secondsticks-plan.md` before any work — it is the spec.** Section numbers below
-refer to it. The pipeline is *audio-first*: the camera scratch track carries the verbal
-slate, so labeling needs no video decode in the common case. Frame extraction and the
-vision model are a triggered fallback (Phase 2, §10), not core pipeline. Matching (§9) is
-multi-evidence order-constrained alignment, not a label join.
+**Read `secondsticks-plan.md` before any work — it is the spec.** Section numbers below refer to it.
+Part 1 (§1–7) is the current design, and §5 has the interface of every command. Part 2 (§8–11) is
+later work that has not been redesigned: do not build from it without checking first.
 
 ## Hard Constraints
 
@@ -17,18 +15,22 @@ These are not style preferences. Violating one is a bug, regardless of what else
 achieves.
 
 - **Never rename, move, or modify a source file.** Premiere matches proxies to originals by
-  filename; mutating originals breaks offload checksums. All output is sidecar.
-- **All output goes in `.secondsticks/`.** The media folder stays pristine and the whole run
-  must be deletable.
-- **Fully idempotent.** Re-runs skip completed work and produce identical output. Every stage
-  caches on `(absolute_path, size, mtime_ns)`.
-- **Filename is the join key.** Camera filenames are already unique and stable.
+  filename; mutating originals breaks offload checksums. All output is sidecar. People may rename
+  or move files outside the tool, and a rescan must recognise them. (Organising files into
+  folders is left for later, plan §10.)
+- **Generated output stays out of the media folders.** Media stays pristine; generated files can
+  be deleted and rebuilt. The store cannot: it holds human decisions (plan §3).
+- **The store is append-only.** One SQLite database per film. `files`, `locations`,
+  `annotations` and `day_devices` only ever gain rows, except when undoing a run (plan §3.6).
+- **Fully idempotent.** Re-runs skip completed work, and write no rows when nothing changed.
+- **The fingerprint is the identity.** A file's ID is the BLAKE3 hash of its contents. Filenames
+  can change and can repeat across cards; use them only where an NLE requires it.
 - **Confidence scores must be honest.** Their entire purpose is telling the editor which 15%
   to look at. Never inflate a score to make a run look clean.
 - **Verify ffmpeg output duration against probed input duration.** ffmpeg can exit 0 having
   written truncated output on a damaged region; on a decode used for clap position this
   corrupts sync in a way that looks like a bad take rather than a bug. Fail on a discrepancy
-  over one frame (§14).
+  over one frame (§6.6).
 
 ## Tech Stack
 
@@ -36,21 +38,20 @@ achieves.
 - **Build/test**: `cargo`; `clippy` for lint, `rustfmt` for format
 - **Async/parallel**: `tokio` (API calls), `rayon` (ffmpeg + DSP)
 - **CLI**: `clap` v4 derive · **XML**: `quick-xml` · **Errors**: `thiserror` + `anyhow`
-- **DSP**: `biquad`; `rustfft` only if measurement demands it (§6.2)
+- **DSP**: `biquad`; `rustfft` only if measurement demands it (§5.13)
 - **Review server**: `axum` + `rust-embed` · **Fuzzy match**: `strsim`
 - **External**: `ffmpeg` / `ffprobe` ≥ 6.0 — verify version at startup and fail loudly on
   older builds (flag semantics changed, `-vsync` → `-fps_mode`)
-- **APIs**: Groq `whisper-large-v3-turbo` (ASR), Fireworks `qwen3-vl-8b-instruct` (Phase 2
-  VLM), DeepInfra (optional ASR failover)
+- **APIs**: Gemini only for now, behind a swappable model interface (plan §4)
 
-Deliberately **not** used: `symphonia` (we parse BWF/WAV natively, §5.2), `dasp-rs` (links
+Deliberately **not** used: `symphonia` (we parse BWF/WAV natively, §7), `dasp-rs` (links
 system OpenBLAS, breaks static linking and cross-compilation).
 
 ## Commands
 
 ```bash
 cargo build --release          # build
-cargo run -- scan <folder>     # inventory + VFR gate; no API calls, no cost
+cargo run -- scan <folder>     # catalog a folder; no API calls, no cost
 cargo test                     # run tests
 cargo test <name>              # single test
 cargo clippy -- -D warnings    # lint
@@ -69,31 +70,28 @@ network, no filesystem, no process spawn, no clock, no async.
 ```
 src/
 ├── main.rs           # entry point
-├── cli/              # SHELL — subcommand wiring: scan, run, review, emit
+├── cli/              # SHELL — one file per command (§5)
 ├── core/             # PURE — no IO, no async, no ffmpeg, no network
 │   ├── model.rs      # domain types: Device, Segment, Clip, Take, Manifest
-│   ├── transient.rs  # clap detection over &[f32] — envelope, candidate scoring (§6.2)
-│   ├── slate.rs      # grammar-constrained slate parsing, phonetic/homophone tables (§7.3)
+│   ├── transient.rs  # clap detection over &[f32] — envelope, candidate scoring (§5.13)
+│   ├── slate.rs      # grammar-constrained slate parsing, phonetic/homophone tables (§5.7)
 │   ├── segment.rs    # continuous roll → take-regions (§8)
-│   ├── clock.rs      # Theil–Sen / RANSAC device clock models (§9.1)
-│   ├── evidence.rs   # pairwise evidence channels (§9.2)
-│   ├── align.rs      # Needleman–Wunsch monotonic DP, gaps both sides (§9.3)
-│   ├── graph.rs      # MST global consistency (§9.4)
-│   └── sync.rs       # offset computation + frame quantization (§11.1–11.2)
+│   ├── clock.rs      # device clock offsets per shoot day, by voting (§5.3)
+│   ├── evidence.rs   # matching evidence between files (§9, to be redesigned)
+│   ├── align.rs      # Needleman–Wunsch monotonic DP, gaps both sides (§9.2, may not be needed)
+│   └── sync.rs       # offset computation (§9.5) + frame quantization (§11.2)
 ├── io/               # SHELL — everything impure
-│   ├── inventory.rs  # walk + classify + device grouping (§5)
-│   ├── riff.rs       # native BWF/bext/iXML/data chunk parser (§5.2)
+│   ├── inventory.rs  # walk + classify (§5.2)
+│   ├── riff.rs       # native BWF/bext/iXML/data chunk parser (§7)
 │   ├── ffmpeg.rs     # probe, decode, frame extract — incl. truncation check
-│   ├── cache.rs      # per-stage cache keyed on (path, size, mtime_ns)
-│   ├── groq.rs       # ASR client (§7)
-│   └── fireworks.rs  # VLM client (§10)
+│   ├── store.rs      # SQLite store: all four tables (§3)
+│   └── models/       # model interface + one adapter per provider; Gemini first (§4)
 ├── emit/             # xmeml, metadata.csv, xmp sidecars — pure render + thin write (§11)
 │   └── xml.rs        # hand-rolled XML writer; see its module doc for why not quick-xml
 ├── fixture.rs        # TEMPORARY: fake labeler standing in for stages 1–5 so the
 │                     # emitters can be import-tested now. Delete once §9 matching lands.
 └── review/           # axum review server + embedded assets (§11.7)
-prototype/            # Python + librosa + matplotlib — clap detector tuning (§6.2)
-tests/fixtures/       # synthetic + golden-manifest regression fixtures (§14)
+tests/fixtures/       # synthetic + golden-manifest regression fixtures (§6.6)
 documentation/        # feature-level docs (cross-component behavior)
 planning/             # implementation plans and findings (temporary)
 ```
@@ -106,16 +104,14 @@ crate.
 
 The plan settled these deliberately; re-deriving them wastes a session:
 
-- **No waveform cross-correlation as a general sync fallback.** Label first, offset from a
-  single sharp transient. See Appendix A for why.
+- **Sync comes from the clap first.** Matching the sound itself is a planned later addition for takes
+  with no usable clap (plan §9.5).
 - **Transcribe whole files, every device, including camera scratch.** No head-only
-  optimization — cost is ~$0.55 per 100 takes, and full transcripts are what §9.2(c) word-onset
+  optimization — cost is a few dollars per 100 takes, and full transcripts are what §9.1 word-timing
   matching runs on.
-- **Variable frame rate is detected and refused** (§5.6), not compensated for.
+- **Variable frame rate is detected and refused** (§10), not compensated for.
 - **Target xmeml, not FCPXML** — Premiere cannot import `.fcpxml` directly.
 - **Don't author Premiere "merged clips" via XML** — one sequence per take, bins by scene.
-- **Prototype the clap detector in Python before porting to Rust.** Tuning a detector is a
-  visual activity; porting a validated one is mechanical.
 
 ## Development Philosophy
 
@@ -189,8 +185,7 @@ When dispatching subagents, pass the relevant docs as context in the prompt.
 
 ## Secrets
 
-- `.env` holds `GROQ_API_KEY` (ASR), `FIREWORKS_API_KEY` (Phase 2 VLM), and optionally
-  `DEEPINFRA_API_KEY` (ASR failover) — **never commit it**, never hardcode keys in source.
+- `.env` holds `GEMINI_API_KEY` (a paid key, plan §4.2) — **never commit it**, never hardcode keys in source.
 - Keep `.env.example` current as the template.
 - Anything that spends money must be gated: `--dry-run` prints estimated cost and makes no
   calls, and `scan` never calls an API at all.

@@ -117,7 +117,7 @@ fn inventory(folder: &Path) -> Result<Vec<Probe>> {
         bail!("no probeable media found under {}", folder.display());
     }
 
-    // Plan §5.6 — VFR breaks frame-based XML offsets; refuse rather than compensate.
+    // Plan §10 — VFR breaks frame-based XML offsets; refuse rather than compensate.
     let vfr: Vec<&Probe> = probes.iter().filter(|p| p.is_vfr()).collect();
     if !vfr.is_empty() {
         for p in &vfr {
