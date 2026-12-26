@@ -1,8 +1,11 @@
 pub mod annotation;
+pub mod catalog;
+pub mod clock;
 pub mod facts;
 pub mod folders;
 pub mod locations;
 pub mod model;
+pub mod problems;
 pub mod proxies;
 pub mod settings;
 pub mod undo;

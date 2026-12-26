@@ -145,7 +145,7 @@ pub struct Layout {
     pub sound: Option<Pattern>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Place {
     pub day: String,
     pub device: String,
@@ -165,8 +165,10 @@ impl Layout {
 
     /// The day comes from the folder, whatever date the file carries. The device is the camera's roll
     /// letter, or the recorder's own name for itself, or else the folder's name.
-    pub fn place(&self, path: &str, named_device: Option<&str>) -> Option<Place> {
-        if let Some(found) = self.camera.as_ref().and_then(|p| p.matches(path)) {
+    pub fn place(&self, path: &str, named_device: Option<&str>, is_sound: bool) -> Option<Place> {
+        // A loose camera pattern can match the sound folders too, but a recorder is never a camera.
+        let camera = self.camera.as_ref().filter(|_| !is_sound);
+        if let Some(found) = camera.and_then(|p| p.matches(path)) {
             let letter = found.roll.as_deref().and_then(|r| r.chars().next());
             let device = match letter.filter(|c| c.is_alphabetic()) {
                 Some(letter) => format!("Camera {}", letter.to_uppercase()),
@@ -261,15 +263,20 @@ mod tests {
 
     #[test]
     fn names_devices() {
-        let layout =
-            Layout::parse(Some("VIDEO/DAY {day}/{roll}"), Some("SOUND/DAY {day}/**")).unwrap();
-        let device = |path, named| layout.place(path, named).map(|p| p.device);
-        assert_eq!(device("/VIDEO/DAY 1/B002/x.mp4", None).unwrap(), "Camera B");
-        assert_eq!(device("/SOUND/DAY 1/LAV 1/x.wav", None).unwrap(), "LAV 1");
+        let layout = Layout::parse(Some("DAY {day}/{roll}"), Some("DAY {day}/SOUND/**")).unwrap();
+        let device = |path, named, is_sound| layout.place(path, named, is_sound).map(|p| p.device);
         assert_eq!(
-            device("/SOUND/DAY 1/ZOOM/x.wav", Some("ZOOM F3")).unwrap(),
+            device("/DAY 1/B002/x.mp4", None, false).unwrap(),
+            "Camera B"
+        );
+        assert_eq!(
+            device("/DAY 1/SOUND/LAV 1/x.wav", None, true).unwrap(),
+            "LAV 1"
+        );
+        assert_eq!(
+            device("/DAY 1/SOUND/x.wav", Some("ZOOM F3"), true).unwrap(),
             "ZOOM F3"
         );
-        assert_eq!(device("/elsewhere/x.wav", None), None);
+        assert_eq!(device("/elsewhere/x.wav", None, true), None);
     }
 }

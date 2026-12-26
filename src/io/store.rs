@@ -133,14 +133,6 @@ impl Store {
         })
     }
 
-    pub fn has_any(&self, file_id: &str, kind: Kind) -> Result<bool> {
-        Ok(self.conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM annotations WHERE file_id = ?1 AND kind = ?2)",
-            params![file_id, kind.name()],
-            |r| r.get(0),
-        )?)
-    }
-
     pub fn files_with(&self, kind: Kind) -> Result<HashSet<String>> {
         let mut query = self
             .conn

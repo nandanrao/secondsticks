@@ -1,5 +1,3 @@
-#![allow(dead_code)] // until check and days land
-
 mod cli;
 mod core;
 mod emit;
@@ -8,7 +6,7 @@ mod io;
 
 use crate::cli::annotate::Correction;
 use crate::cli::report::{Failure, Report};
-use crate::cli::{annotate, export, init, scan, show, undo};
+use crate::cli::{annotate, check, days, export, init, scan, show, undo};
 use crate::io::project::Project;
 use anyhow::Result;
 use clap::{Args, Parser, Subcommand, ValueEnum};
@@ -43,6 +41,19 @@ enum Cmd {
         /// Read every file again in full, even those already known.
         #[arg(long)]
         redo: bool,
+    },
+
+    /// Work out which devices ran each shoot day, and how far apart their clocks are. Free.
+    Days {
+        /// Show the result, and save nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
+
+    /// List problems, most serious first. Free, and saves nothing.
+    Check {
+        /// A folder or one file. Without it, the whole film.
+        path: Option<String>,
     },
 
     /// Print everything known about one file.
@@ -165,6 +176,8 @@ fn run(cmd: Cmd) -> Result<Option<Report>> {
             dry_run,
             redo,
         } => scan::run(&project()?, &folder, &scan::Options { dry_run, redo })?,
+        Cmd::Days { dry_run } => days::run(&project()?, dry_run)?,
+        Cmd::Check { path } => check::run(&project()?, path.as_deref())?,
         Cmd::Show { file, kind, all } => show::run(&project()?, &file, kind.as_deref(), all)?,
         Cmd::Annotate {
             file,

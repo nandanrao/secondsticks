@@ -1,0 +1,85 @@
+#!/usr/bin/env python3
+"""Compare a film's database with the answer key (plan §6.4). So far: the clock offsets from `days`.
+
+A take synced by hand says exactly how a recorder's clock and the camera's timecode differ. `days` only
+sees when each was started, so a few seconds' difference is expected.
+"""
+
+import argparse
+import json
+import sqlite3
+import statistics
+from collections import defaultdict
+from datetime import datetime
+from pathlib import Path
+
+from devspace import PRISTINE, RUN
+
+SYNC_IS_STEADY_S = 5
+
+
+def timecode_days(db: sqlite3.Connection) -> dict[str, float]:
+    """How long each day's timecode takes to come round again: a little over a day at 23.976 fps."""
+    rows = db.execute("""SELECT l.path, a.value -> 'video' ->> 'fps' FROM current_locations l
+                         JOIN annotations a USING (file_id)
+                         WHERE a.kind = 'probe' AND a.value ->> 'type' = 'video'""")
+    days = {}
+    for path, fps in rows:
+        frames, seconds = map(int, fps.split("/"))
+        days[path.split("/CAMERA/")[0].split("/")[-1]] = 86400 * round(frames / seconds) * seconds / frames
+    return days
+
+
+def around(gap: float, day: float) -> float:
+    return (gap + day / 2) % day - day / 2
+
+
+def recorder_starts(db: sqlite3.Connection) -> dict[tuple[str, str], tuple[str, float]]:
+    """(day folder, filename) to the recorder and its start, in seconds after midnight."""
+    rows = db.execute("""SELECT l.path, a.value ->> 'device', a.value ->> 'recorded_at'
+                         FROM current_locations l JOIN annotations a USING (file_id)
+                         WHERE a.kind = 'probe' AND a.value ->> 'type' = 'audio'
+                           AND a.value ->> 'recorded_at' IS NOT NULL""")
+    starts = {}
+    for path, device, recorded_at in rows:
+        at = datetime.fromisoformat(recorded_at)
+        day_folder = path.split("/SOUND/")[0].split("/")[-1]
+        starts[day_folder, Path(path).name.lower()] = (device, at.hour * 3600 + at.minute * 60 + at.second)
+    return starts
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("database", nargs="?", type=Path, default=RUN / "film/secondsticks.db")
+    db = sqlite3.connect(f"file:{parser.parse_args().database}?mode=ro", uri=True)
+    starts = recorder_starts(db)
+
+    true_offsets = defaultdict(list)
+    for take in json.loads((PRISTINE / "truth/truth.json").read_text()):
+        for pair in take["sounds"]:
+            found = starts.get((take["day_folder"], Path(pair["path"]).name.lower()))
+            if found and pair["verdict"] == "confirmed":
+                device, started = found
+                true_offsets[take["day_folder"], device].append(
+                    pair["camera_starts_s"] + pair["offset_s"] - started)
+
+    lengths = timecode_days(db)
+    print(f"{'day':<12}{'device':<34}{'days says':>10}{'key says':>10}{'apart':>7}   key's takes within "
+          f"{SYNC_IS_STEADY_S} s of its own middle")
+    for day, device, offset in db.execute("""SELECT day, device, offset_s FROM day_devices
+            WHERE id IN (SELECT max(id) FROM day_devices GROUP BY day, device)
+              AND source NOT IN ('no clock', 'reference') ORDER BY day, device"""):
+        pairs = true_offsets[day, device]
+        if not pairs:
+            continue
+        near = offset if offset is not None else statistics.median(pairs)
+        pairs = [near + around(p - near, lengths[day]) for p in pairs]
+        middle = statistics.median(pairs)
+        steady = sum(abs(p - middle) <= SYNC_IS_STEADY_S for p in pairs)
+        says = f"{offset:.1f}" if offset is not None else "unknown"
+        apart = f"{offset - middle:.1f}" if offset is not None else "-"
+        print(f"{day:<12}{device:<34}{says:>10}{middle:>10.1f}{apart:>7}   {steady} of {len(pairs)}")
+
+
+if __name__ == "__main__":
+    main()

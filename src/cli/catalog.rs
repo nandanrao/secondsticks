@@ -1,27 +1,14 @@
 //! The whole film as it stands, put together from the database and the settings.
 
 use crate::core::annotation::{Kind, Probe};
+use crate::core::catalog::CatalogFile;
 use crate::core::folders::Place;
-use crate::core::proxies::{self, Role};
+use crate::core::proxies;
 use crate::io::project::Project;
 use crate::io::store::{LocationEvent, Store};
 use anyhow::{bail, ensure, Result};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-
-/// One file, by its current answers.
-#[derive(Debug, Clone)]
-pub struct CatalogFile {
-    pub id: String,
-    /// Where it is now: one path per copy. Empty if it is missing.
-    pub paths: Vec<String>,
-    /// Where it was last seen.
-    pub last_path: String,
-    pub probe: Option<Probe>,
-    pub role: Role,
-    /// The days and devices its folders say, without repeats.
-    pub places: Vec<Place>,
-}
 
 pub fn load(store: &Store, project: &Project) -> Result<Vec<CatalogFile>> {
     let linked = store.proxies()?;
@@ -42,10 +29,11 @@ pub fn load(store: &Store, project: &Project) -> Result<Vec<CatalogFile>> {
                 probes.remove(&id).map(serde_json::from_value).transpose()?;
             let paths = current.remove(&id).unwrap_or_default();
             let device = probe.as_ref().and_then(|p| p.device.as_deref());
+            let is_sound = probe.as_ref().is_some_and(|p| p.video.is_none());
             let mut places: Vec<Place> = Vec::new();
             for place in paths
                 .iter()
-                .filter_map(|path| project.layout.place(path, device))
+                .filter_map(|path| project.layout.place(path, device, is_sound))
             {
                 if !places.contains(&place) {
                     places.push(place);
