@@ -1,0 +1,48 @@
+# Rust (Cargo.lock is committed: this is a binary)
+/target/
+**/*.rs.bk
+*.pdb
+flycheck*/
+
+# Secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# secondsticks output
+.secondsticks/
+
+# Media: footage never belongs in the repo
+*.[mM][oO][vV]
+*.[mM][pP]4
+*.[mM][xX][fF]
+*.[wW][aA][vV]
+*.[bB][wW][fF]
+*.[fF][lL][aA][cC]
+*.[mM][pP]3
+*.[mM]4[aA]
+*.[bB][rR][aA][wW]
+*.[rR]3[dD]
+
+# Python prototype
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.ipynb_checkpoints/
+
+# Agent-local state (AGENTS.md and CLAUDE.md are committed)
+.claude/
+CLAUDE.local.md
+MEMORY.md
+memory/
+
+# Editors and OS
+.idea/
+.vscode/
+*.swp
+*~
+.DS_Store
+Thumbs.db

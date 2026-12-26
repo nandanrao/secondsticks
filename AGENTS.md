@@ -1,0 +1,217 @@
+# secondsticks
+
+A pre-NLE dailies pipeline for no-budget independent fiction. Given a folder of camera
+originals and separately-recorded audio, it identifies scene/take for every file, groups
+them into takes across devices, and computes sample-accurate sync offsets from the clap
+transient — with **no timecode jam**. Output is importable by Premiere and Resolve.
+
+**Read `secondsticks-plan.md` before any work — it is the spec.** Section numbers below
+refer to it. The pipeline is *audio-first*: the camera scratch track carries the verbal
+slate, so labeling needs no video decode in the common case. Frame extraction and the
+vision model are a triggered fallback (Phase 2, §10), not core pipeline. Matching (§9) is
+multi-evidence order-constrained alignment, not a label join.
+
+## Hard Constraints
+
+These are not style preferences. Violating one is a bug, regardless of what else the change
+achieves.
+
+- **Never rename, move, or modify a source file.** Premiere matches proxies to originals by
+  filename; mutating originals breaks offload checksums. All output is sidecar.
+- **All output goes in `.secondsticks/`.** The media folder stays pristine and the whole run
+  must be deletable.
+- **Fully idempotent.** Re-runs skip completed work and produce identical output. Every stage
+  caches on `(absolute_path, size, mtime_ns)`.
+- **Filename is the join key.** Camera filenames are already unique and stable.
+- **Confidence scores must be honest.** Their entire purpose is telling the editor which 15%
+  to look at. Never inflate a score to make a run look clean.
+- **Verify ffmpeg output duration against probed input duration.** ffmpeg can exit 0 having
+  written truncated output on a damaged region; on a decode used for clap position this
+  corrupts sync in a way that looks like a bad take rather than a bug. Fail on a discrepancy
+  over one frame (§14).
+
+## Tech Stack
+
+- **Language**: Rust (stable, 1.80+) — single static binary, universal macOS via `lipo`
+- **Build/test**: `cargo`; `clippy` for lint, `rustfmt` for format
+- **Async/parallel**: `tokio` (API calls), `rayon` (ffmpeg + DSP)
+- **CLI**: `clap` v4 derive · **XML**: `quick-xml` · **Errors**: `thiserror` + `anyhow`
+- **DSP**: `biquad`; `rustfft` only if measurement demands it (§6.2)
+- **Review server**: `axum` + `rust-embed` · **Fuzzy match**: `strsim`
+- **External**: `ffmpeg` / `ffprobe` ≥ 6.0 — verify version at startup and fail loudly on
+  older builds (flag semantics changed, `-vsync` → `-fps_mode`)
+- **APIs**: Groq `whisper-large-v3-turbo` (ASR), Fireworks `qwen3-vl-8b-instruct` (Phase 2
+  VLM), DeepInfra (optional ASR failover)
+
+Deliberately **not** used: `symphonia` (we parse BWF/WAV natively, §5.2), `dasp-rs` (links
+system OpenBLAS, breaks static linking and cross-compilation).
+
+## Commands
+
+```bash
+cargo build --release          # build
+cargo run -- scan <folder>     # inventory + VFR gate; no API calls, no cost
+cargo test                     # run tests
+cargo test <name>              # single test
+cargo clippy -- -D warnings    # lint
+cargo fmt                      # format
+```
+
+**Order matters**: `cargo clippy -- -D warnings` and `cargo fmt --check` must pass before
+committing. Run tests after every meaningful change.
+
+## Project Structure
+
+The layout is the functional-core/imperative-shell rule made physical: `core/` must not
+depend on `io/`. Anything in `core/` takes plain values and returns plain values — no
+network, no filesystem, no process spawn, no clock, no async.
+
+```
+src/
+├── main.rs           # entry point
+├── cli/              # SHELL — subcommand wiring: scan, run, review, emit
+├── core/             # PURE — no IO, no async, no ffmpeg, no network
+│   ├── model.rs      # domain types: Device, Segment, Clip, Take, Manifest
+│   ├── transient.rs  # clap detection over &[f32] — envelope, candidate scoring (§6.2)
+│   ├── slate.rs      # grammar-constrained slate parsing, phonetic/homophone tables (§7.3)
+│   ├── segment.rs    # continuous roll → take-regions (§8)
+│   ├── clock.rs      # Theil–Sen / RANSAC device clock models (§9.1)
+│   ├── evidence.rs   # pairwise evidence channels (§9.2)
+│   ├── align.rs      # Needleman–Wunsch monotonic DP, gaps both sides (§9.3)
+│   ├── graph.rs      # MST global consistency (§9.4)
+│   └── sync.rs       # offset computation + frame quantization (§11.1–11.2)
+├── io/               # SHELL — everything impure
+│   ├── inventory.rs  # walk + classify + device grouping (§5)
+│   ├── riff.rs       # native BWF/bext/iXML/data chunk parser (§5.2)
+│   ├── ffmpeg.rs     # probe, decode, frame extract — incl. truncation check
+│   ├── cache.rs      # per-stage cache keyed on (path, size, mtime_ns)
+│   ├── groq.rs       # ASR client (§7)
+│   └── fireworks.rs  # VLM client (§10)
+├── emit/             # xmeml, metadata.csv, xmp sidecars — pure render + thin write (§11)
+│   └── xml.rs        # hand-rolled XML writer; see its module doc for why not quick-xml
+├── fixture.rs        # TEMPORARY: fake labeler standing in for stages 1–5 so the
+│                     # emitters can be import-tested now. Delete once §9 matching lands.
+└── review/           # axum review server + embedded assets (§11.7)
+prototype/            # Python + librosa + matplotlib — clap detector tuning (§6.2)
+tests/fixtures/       # synthetic + golden-manifest regression fixtures (§14)
+documentation/        # feature-level docs (cross-component behavior)
+planning/             # implementation plans and findings (temporary)
+```
+
+**Naming note**: the `clap` crate (CLI parsing) collides with the domain term *clap* (slate
+strike). Domain code says `transient` / `slate_clap`; `clap` unqualified always means the CLI
+crate.
+
+### Design decisions already made — don't relitigate without cause
+
+The plan settled these deliberately; re-deriving them wastes a session:
+
+- **No waveform cross-correlation as a general sync fallback.** Label first, offset from a
+  single sharp transient. See Appendix A for why.
+- **Transcribe whole files, every device, including camera scratch.** No head-only
+  optimization — cost is ~$0.55 per 100 takes, and full transcripts are what §9.2(c) word-onset
+  matching runs on.
+- **Variable frame rate is detected and refused** (§5.6), not compensated for.
+- **Target xmeml, not FCPXML** — Premiere cannot import `.fcpxml` directly.
+- **Don't author Premiere "merged clips" via XML** — one sequence per take, bins by scene.
+- **Prototype the clap detector in Python before porting to Rust.** Tuning a detector is a
+  visual activity; porting a validated one is mechanical.
+
+## Development Philosophy
+
+### Clarify Before You Code
+- Ask questions when requirements are unclear or broad.
+- Document the plan before implementation.
+- Get user confirmation on approach and priorities.
+- Pivot quickly when the user clarifies different needs.
+
+### Incremental Progress
+- Small, focused changes that can be tested immediately.
+- Add complexity gradually — a little bit at a time.
+- Test after each meaningful change.
+- Maintain a working state throughout development.
+- Complete one component fully before moving to the next — avoid partial implementations.
+- Follow existing patterns and naming conventions when extending systems.
+
+### Functional Core, Imperative Shell
+- **All business logic must be pure functions** — deterministic, no side effects, easy to test.
+- **Push IO and side effects to the edges** — network calls, database access, file reads, and
+  clock/random access happen in a thin outer layer that calls into the pure core.
+- **Separate "decide" from "do"** — compute what should happen (pure), then execute it (impure).
+- **Prefer data transformations over mutation** — map/filter/reduce over loops that mutate.
+- **Make illegal states unrepresentable** — model data with types so invalid combinations
+  can't be constructed, instead of validating defensively everywhere.
+- **Pass dependencies in, don't reach out for them** — no globals or hidden singletons in the core.
+- **Design for testability** — if a function is hard to test, it's doing too much or mixing concerns.
+  The core should be testable with plain values and no mocks; mocks are a smell that logic
+  leaked into the shell.
+
+### Error Handling
+- **Fail fast and loud** — better than silent failures or fallback values that hide bugs.
+- **Provide specific error messages** about what's missing and why.
+- **Use consistent error handling patterns** across the codebase.
+- **Surface actionable information** to help users resolve issues.
+- **Never swallow an exception** to make a test or a run go green.
+
+### Quality Gates
+- Lint passes with zero warnings — zero-warning builds are the baseline.
+- All tests pass after changes.
+- Clear git commits that tell the story.
+- Working software over perfect architecture.
+- Understand before fixing — investigate root causes rather than patching symptoms.
+
+## Code Style
+
+- Type hints / explicit types on all public function signatures.
+- Structured data as typed records (dataclasses, structs, interfaces) — not loose dicts/maps.
+- Small functions with one job and a name that says what it does.
+- No comments unless explaining a non-obvious *why*. Let the code explain *what*.
+- No dead code, no commented-out code — delete it; version control remembers.
+
+## Documentation
+
+| Location | Purpose | Contains |
+|----------|---------|----------|
+| **`README.md`** | Describe the PARTS | Setup, structure, dependencies — read before working in this project |
+| **`documentation/<feature>.md`** | Describe the FEATURES | Cross-component behavior, data flows, business rules |
+| **`planning/`** | Plans for WORK | Implementation plans and findings (temporary, cleaned up after) |
+
+### Documentation-First Protocol
+
+**Before any work**, check `documentation/` and `README.md` for docs relevant to the area.
+Read them before reading code — treat them as ground truth for known behavior.
+
+**After exploration that surfaces undocumented behavior**, do a separate documentation update
+step — don't mix it into the exploration or the implementation. Cross-component behavior goes
+in `documentation/<feature>.md`; project structure and setup go in `README.md`.
+
+When dispatching subagents, pass the relevant docs as context in the prompt.
+
+## Secrets
+
+- `.env` holds `GROQ_API_KEY` (ASR), `FIREWORKS_API_KEY` (Phase 2 VLM), and optionally
+  `DEEPINFRA_API_KEY` (ASR failover) — **never commit it**, never hardcode keys in source.
+- Keep `.env.example` current as the template.
+- Anything that spends money must be gated: `--dry-run` prints estimated cost and makes no
+  calls, and `scan` never calls an API at all.
+
+## Emergency Procedures
+
+### If the Build Breaks
+1. Revert to the last working state.
+2. Verify the system works.
+3. Analyze the root cause.
+4. Fix properly — address the cause, not the symptoms.
+
+### If Requirements Change Mid-Work
+1. Stop current work and assess the impact.
+2. Clarify the new requirements with the user.
+3. Update the plan based on the new direction.
+4. Get agreement before proceeding.
+
+### If Complexity Gets Out of Hand
+1. Step back and reassess the real problem.
+2. Simplify the approach to focus on core needs.
+3. Break it down into smaller, manageable pieces.
+
+**Philosophy**: Build the right thing, the right way, one step at a time.
