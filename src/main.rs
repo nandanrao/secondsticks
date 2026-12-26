@@ -7,11 +7,13 @@ use crate::processes::describe::command as describe;
 use crate::processes::export::{command as export, emit};
 use crate::processes::init::command as init;
 use crate::processes::pair::command as pair;
+use crate::processes::proxy::command as proxy;
 use crate::processes::scan::command as scan;
 use crate::processes::show::command as show;
 use crate::processes::slate_find::command as slate_find;
 use crate::processes::slate_read::command as slate_read;
 use crate::processes::sync::command as sync;
+use crate::processes::takes::command as takes;
 use crate::processes::transcribe::command as transcribe;
 use crate::processes::undo::command as undo;
 use crate::utils::annotations::Way;
@@ -59,6 +61,18 @@ enum Cmd {
         dry_run: bool,
     },
 
+    /// Make a small editing copy of every camera original that has none. Free.
+    Proxy {
+        /// A folder, or one clip. Without it, the whole film.
+        path: Option<String>,
+        /// Where to put them. Without it, `proxies` in the film's folder.
+        #[arg(long)]
+        to: Option<PathBuf>,
+        /// Show how many, and how much space they need. Makes nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
+
     /// Write out the speech in every file with sound. Sends the sound to Google, and costs money.
     Transcribe {
         /// A folder, or one file. Without it, the whole film.
@@ -100,6 +114,12 @@ enum Cmd {
         /// Show the result, and save nothing.
         #[arg(long)]
         dry_run: bool,
+    },
+
+    /// List every take: its clip, scene, take number and sound files, and what is in doubt. Free, and saves nothing.
+    Takes {
+        /// A folder, or one file. Without it, the whole film.
+        path: Option<String>,
     },
 
     /// Print everything known about one file.
@@ -291,6 +311,14 @@ fn run(cmd: Cmd) -> Result<Option<Report>> {
             redo,
         } => scan::run(&project()?, &folder, &scan::Options { dry_run, redo })?,
         Cmd::Days { dry_run } => days::run(&project()?, dry_run)?,
+        Cmd::Proxy { path, to, dry_run } => {
+            let options = proxy::Options {
+                path: path.as_deref(),
+                to: to.as_deref(),
+                dry_run,
+            };
+            proxy::run(&project()?, &options)?
+        }
         Cmd::Transcribe {
             path,
             model,
@@ -343,6 +371,7 @@ fn run(cmd: Cmd) -> Result<Option<Report>> {
             let path = path.as_deref();
             sync::run(&project()?, &sync::Options { path, dry_run })?
         }
+        Cmd::Takes { path } => takes::run(&project()?, path.as_deref())?,
         Cmd::Show { file, kind, all } => show::run(&project()?, &file, kind.as_deref(), all)?,
         Cmd::Annotate {
             file,

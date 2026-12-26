@@ -214,7 +214,7 @@ fn by_sound(asker: &Asker, work: &Path, todo: &Todo) -> Result<SlateRead> {
         scene: said.scene.as_deref().and_then(tidy),
         take: said.take,
         roll: None,
-        closes_s: marking(&claps),
+        closes_s: marking(&claps, todo.slate.end_s),
         text: todo.words.clone(),
         claps: Some(claps),
         upside_down: None,

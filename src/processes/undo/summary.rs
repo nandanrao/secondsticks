@@ -14,7 +14,10 @@ impl RunSummary {
     pub fn command(&self) -> &str {
         let is_annotate =
             |(_, source): &(String, String)| matches!(source.as_str(), "human" | "agent");
-        if self.files > 0 || self.locations > 0 {
+        let is_proxy = |(kind, source): &(String, String)| kind == "proxy_of" && source == "proxy";
+        if self.annotations.keys().any(is_proxy) {
+            "proxy"
+        } else if self.files > 0 || self.locations > 0 {
             "scan"
         } else if self.day_devices > 0 {
             "days"

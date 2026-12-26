@@ -15,6 +15,8 @@ mod locations;
 mod pair;
 #[path = "../src/processes/proxies/end_to_end.rs"]
 mod proxies;
+#[path = "../src/processes/proxy/end_to_end.rs"]
+mod proxy;
 #[path = "../src/processes/scan/end_to_end.rs"]
 mod scan;
 #[path = "../src/processes/slate_find/end_to_end.rs"]

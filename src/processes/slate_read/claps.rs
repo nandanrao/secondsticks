@@ -17,7 +17,11 @@ const APART_S: f64 = 0.080;
 const FAINTEST: f64 = 0.05;
 const AT_MOST: usize = 6;
 /// A score from here up is taken for a clap.
-pub const STRONG: f64 = 0.5;
+const STRONG: f64 = 0.4;
+/// A slate usually closes from this long before it is last seen or heard to this long after. The score halves with
+/// each second outside. Measured on the first film.
+const BEFORE_END_S: f64 = 2.0;
+const AFTER_END_S: f64 = 0.5;
 
 /// Possible claps, best first. Times are from the start of `samples`.
 pub fn claps(samples: &[f32], rate: f64) -> Vec<Clap> {
@@ -61,16 +65,15 @@ pub fn claps(samples: &[f32], rate: f64) -> Vec<Clap> {
     found
 }
 
-/// The one that marks the take: the last strong clap, since second sticks replace the first. `None` if no clap is
-/// strong.
-pub fn marking(claps: &[Clap]) -> Option<f64> {
-    let best = claps.first()?.score;
-    let as_good = |c: &&Clap| c.score >= STRONG && c.score >= best * 0.85;
-    claps
-        .iter()
-        .filter(as_good)
-        .map(|c| c.at_s)
-        .reduce(f64::max)
+/// The one that marks the take, for a slate last seen or heard at `end_s`. Later sticks replace earlier ones, so
+/// those nearer the end count for more. `None` if no clap is strong.
+pub fn marking(claps: &[Clap], end_s: f64) -> Option<f64> {
+    let score = |clap: &Clap| {
+        let outside = (end_s - BEFORE_END_S - clap.at_s).max(clap.at_s - end_s - AFTER_END_S);
+        clap.score * 0.5_f64.powf(outside.max(0.0))
+    };
+    let best = claps.iter().max_by(|a, b| score(a).total_cmp(&score(b)))?;
+    (score(best) >= STRONG).then_some(best.at_s)
 }
 
 /// A second-order high-pass filter, from the RBJ cookbook.
@@ -197,18 +200,24 @@ mod tests {
         let found = claps(&recording(&[(96_000, 0.8)]), RATE);
         assert!((found[0].at_s - 2.0).abs() < 0.0005, "{:?}", found[0]);
         assert!(found[0].score > STRONG);
-        assert_eq!(marking(&found), Some(found[0].at_s));
+        assert_eq!(marking(&found, 2.0), Some(found[0].at_s));
     }
 
     #[test]
     fn second_sticks_are_the_ones_that_count() {
-        let found = claps(&recording(&[(48_000, 0.8), (120_000, 0.7)]), RATE);
-        assert!((marking(&found).unwrap() - 2.5).abs() < 0.0005);
+        let found = claps(&recording(&[(24_000, 0.8), (144_000, 0.7)]), RATE);
+        assert!((marking(&found, 3.2).unwrap() - 3.0).abs() < 0.0005);
+    }
+
+    #[test]
+    fn a_door_long_after_the_slate_is_not_its_clap() {
+        let found = claps(&recording(&[(168_000, 0.8)]), RATE);
+        assert_eq!(marking(&found, 0.5), None);
     }
 
     #[test]
     fn a_voice_or_silence_is_not_a_clap() {
-        assert_eq!(marking(&claps(&recording(&[]), RATE)), None);
+        assert_eq!(marking(&claps(&recording(&[]), RATE), 2.0), None);
         assert!(claps(&vec![0.0; 48_000], RATE).is_empty());
         assert!(claps(&[], RATE).is_empty());
     }
