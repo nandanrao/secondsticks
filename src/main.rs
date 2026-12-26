@@ -1,3 +1,5 @@
+#![allow(dead_code)] // until the commands that use the database land
+
 mod core;
 mod emit;
 mod fixture;
