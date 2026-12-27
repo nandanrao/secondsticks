@@ -120,7 +120,8 @@ that leaves the original as a leftover. New use cases must reuse layers 1 and 2.
 
 ### Copying one file
 
-1. Open the source and check its size and fingerprint against the plan. Refuse if the target exists.
+1. Open the source and check its size and fingerprint against the plan. Refuse if anything else is
+   at the target; if the same file is already there, record it as found and copy nothing.
 2. Write to a partial file that `scan` never catalogs, hashing the source in the same single read.
 3. Check that the source did not change, and that it agrees with any earlier full hash.
 4. Flush with `F_FULLFSYNC`. Plain `fsync` can leave data in the drive's own memory.

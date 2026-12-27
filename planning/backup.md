@@ -19,32 +19,12 @@ its own context small and talks the design through. Keep things simple. The user
 
 ## Code
 
-| Branch | State |
-|---|---|
-| `plan-catalog` (main checkout) | Reviewed: store, `scan`, `drives`, `copies`, the planning half of the engine |
-| `verify-command` 603f60e | Reviewed: `verify`. Already merged into `backup-command` |
-| `backup-command` | In progress, in `.claude/worktrees/agent-a9a1c833146a798da`. Reviewed only up to c7f7c45 |
+Everything is reviewed and merged into `plan-catalog`: `scan`, `drives`, `copies`, `verify`, `plan`, `apply`. All tests pass,
+including the disk image ones (`cargo test image_ -- --ignored --test-threads 1`, 3 minutes; run them after any change to `apply`).
+`apply` has not been used on a real drive yet.
 
-An Opus subagent is finishing `backup-command`: the copy and rename actions, the runner, `plan` and `apply`. Its last
-instructions are the design in `documentation/backup.md`; they replaced an earlier `backup` command, so check that nothing
-of that is left. If it is gone, start a new one from the branch.
-
-**The real catalog is database version 2.** Only builds from `backup-command` at 3a7cc27 or later open it. Do not use the older binary in
-`target/release` of the main checkout.
-
-Rust is not on PATH: `PATH="$(brew --prefix rustup)/bin:$PATH"`.
-
-### Reviewing `backup-command`
-
-`apply` is the first code that writes to a drive with irreplaceable footage. Read it line by line. Check:
-
-- every call that writes, renames or removes, and that each can only touch a plan's target
-- the copy procedure against the design, step by step, especially reading back from the drive
-- that disk image tests were really run: kill at each stage, full disk, target pulled out, damaged read-back, swaps
-- sources hashed before and after the tests
-- `cargo test`, `cargo clippy --all-targets -- -D warnings`, `cargo fmt --check`
-
-Then merge into `plan-catalog`.
+Rust is not on PATH: `PATH="$(brew --prefix rustup)/bin:$PATH"`. Build with `cargo build --release` before using the real catalog,
+which is database version 2.
 
 ## The catalog
 
@@ -126,13 +106,22 @@ possible later addition to `verify`.
 
 ## Next steps
 
-1. Review and merge `backup-command`.
-2. Write the pairs for both layouts and the ignore list into `secondsticks.yaml`, and show them to the user.
-3. `plan` both, and compare them with the user.
-4. With approval, `apply` something small and check the result together.
-5. **Copy the five rolls,** then the missing sound. If the layout takes long to settle, do this first as a partial backup.
-6. Apply the full layout. Scan again and check with `copies`.
-7. `verify` the SSDs, then the backup overnight (10 hours or more).
-8. Tell the user again: one backup disk is thin protection, and a second one kept elsewhere would help most.
+`plan` was tried on a copy of the catalog on 2026-12-27, with layout A:
+
+| Plan | Move | Move and rename | Copy | Leftovers |
+|---|---|---|---|---|
+| `small`: BADFEM 2 `02_AUDIO/NEW/DAY 2/RODE ` | 0 | 0 | 20 files, 499 MB | 0 |
+| `rolls`: the five rolls | 0 | 0 | 269 files, 404 GB | 0 |
+| `mirror`: all four SSDs, first two duplicate folders ignored | 4,016 | 1,125 | 1,049 files, 466 GB | 79 |
+
+The mirror leaves about 356 GB free. Its leftovers are the 75 checksum lists, and clips A030C001 and A030C002 with their XML files,
+which are in both the A030 and A031 folders of second-round Day 23 on the backup.
+
+1. Put these pairs and the ignore list into the real `secondsticks.yaml`.
+2. With the user's approval, `apply` `small`. Check the result together and note the backup disk's speed.
+3. With approval, `apply` `rolls`.
+4. Settle the leftovers with the user, then `plan` and `apply` `mirror`. Scan again and check with `copies`.
+5. `verify` the SSDs, then the backup overnight (10 hours or more).
+6. Tell the user again: one backup disk is thin protection, and a second one kept elsewhere would help most.
 
 Later: a `duplicates` report, comparing MD5 lists, time estimates, and what to do with leftovers.
