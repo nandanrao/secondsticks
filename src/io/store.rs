@@ -20,10 +20,12 @@ use serde_json::Value;
 use std::fs::File;
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const SCHEMA: &str = include_str!("schema.sql");
-const SCHEMA_VERSION: i64 = 1;
+const VIEWS: &str = include_str!("views.sql");
+const SCHEMA_VERSION: i64 = 2;
+const TO_VERSION_2: &str = include_str!("store/to_version_2.sql");
 
 /// Every table with the column holding its run, ordered so that no row is deleted before the rows
 /// that refer to it.
@@ -144,20 +146,60 @@ impl Store {
 
     pub fn open(path: &Path) -> Result<Self> {
         let conn = connect(path).with_context(|| format!("opening {}", path.display()))?;
-        let version: i64 = conn
-            .pragma_query_value(None, "user_version", |r| r.get(0))
-            .with_context(|| format!("reading {}", path.display()))?;
-        match version {
-            SCHEMA_VERSION => Ok(Self {
-                conn,
-                path: path.to_path_buf(),
-            }),
+        let mut store = Self {
+            conn,
+            path: path.to_path_buf(),
+        };
+        match store.version()? {
+            SCHEMA_VERSION => Ok(store),
+            1 => {
+                store
+                    .update_from_version_1()
+                    .with_context(|| format!("updating {} to version 2", path.display()))?;
+                Ok(store)
+            }
             0 => bail!("{} is not a secondsticks database", path.display()),
             v => bail!(
                 "{} has database version {v}, but this secondsticks uses version {SCHEMA_VERSION}",
                 path.display()
             ),
         }
+    }
+
+    fn version(&self) -> Result<i64> {
+        self.conn
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .with_context(|| format!("reading {}", self.path.display()))
+    }
+
+    /// Changes all of the database or none of it, after copying it into `backups`.
+    fn update_from_version_1(&mut self) -> Result<()> {
+        let _lock = self.lock()?;
+        if self.version()? == SCHEMA_VERSION {
+            return Ok(()); // another command did it while this one was opening the database
+        }
+        let folder = self.path.with_file_name("backups");
+        let copy = self.back_up("secondsticks-version-1", clock()?, &folder)?;
+        let copied: String =
+            connect(&copy)?.query_row("PRAGMA integrity_check", [], |r| r.get(0))?;
+        ensure!(
+            copied == "ok",
+            "the copy {} is damaged: {copied}",
+            copy.display()
+        );
+
+        let tx = write_transaction(&mut self.conn)?;
+        tx.execute_batch(TO_VERSION_2).context(
+            "a saved check may be of a copy that is not in the catalog; nothing was changed",
+        )?;
+        tx.execute_batch(VIEWS)?;
+        ensure!(
+            !tx.prepare("PRAGMA foreign_key_check")?.exists([])?,
+            "some rows refer to others that do not exist; nothing was changed"
+        );
+        tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        tx.commit()?;
+        Ok(())
     }
 
     /// Starts a run. Fails if another command is writing. Commands that find nothing to do can start
@@ -250,11 +292,11 @@ impl Store {
         )
     }
 
-    /// Every check of a file, oldest first.
+    /// Every check of a file, oldest first, each with the place the copy was at when it was read.
     pub fn checks(&self, file: &FileId) -> Result<Vec<Check>> {
         collect(
             &self.conn,
-            "SELECT file_id, drive_id, path, full_hash, method, checked_at FROM checks
+            "SELECT file_id, drive_id, path, full_hash, method, checked_at FROM checked_files
              WHERE file_id = ?1 ORDER BY id",
             [file.as_str()],
             check,
@@ -406,7 +448,7 @@ impl Store {
     ) -> Result<(RunSummary, PathBuf)> {
         let _lock = self.lock()?;
         let summary = self.undoable(run)?;
-        let copy = self.back_up(now, backups)?;
+        let copy = self.back_up("secondsticks", now, backups)?;
         let tx = write_transaction(&mut self.conn)?;
         for (table, column) in TABLES {
             tx.execute(
@@ -426,7 +468,7 @@ impl Store {
         let mut query = self.conn.prepare(
             "WITH file_rows (file_id, run) AS (
                SELECT file_id, recorded_at FROM locations
-               UNION ALL SELECT file_id, checked_at FROM checks
+               UNION ALL SELECT file_id, checked_at FROM checked_files
                UNION ALL SELECT file_id, created_at FROM annotations
                UNION ALL SELECT value ->> 'original', created_at FROM annotations
                  WHERE kind = 'proxy_of'
@@ -436,7 +478,7 @@ impl Store {
                UNION ALL SELECT drive_id, recorded_at FROM drive_details
                UNION ALL SELECT drive_id, recorded_at FROM drive_roles
                UNION ALL SELECT drive_id, started_at FROM scans
-               UNION ALL SELECT drive_id, checked_at FROM checks
+               UNION ALL SELECT drive_id, checked_at FROM checked_files
              )
              SELECT r.run AS dependent FROM file_rows r JOIN files f ON f.id = r.file_id
                WHERE f.created_at = ?1
@@ -448,9 +490,8 @@ impl Store {
                ON l.file_id = later.file_id AND l.drive_id = later.drive_id AND l.path = later.path
                WHERE l.recorded_at = ?1 AND later.id > l.id
              UNION
-             SELECT c.checked_at FROM checks c JOIN locations l
-               ON l.file_id = c.file_id AND l.drive_id = c.drive_id AND l.path = c.path
-               WHERE l.recorded_at = ?1 AND c.checked_at > ?1
+             SELECT c.checked_at FROM checks c JOIN locations l ON l.id = c.location_id
+               WHERE l.recorded_at = ?1
              UNION
              SELECT s.started_at FROM scans s JOIN locations l ON l.drive_id = s.drive_id
                WHERE l.recorded_at = ?1 AND s.started_at > ?1 AND s.completed = 1
@@ -484,11 +525,11 @@ impl Store {
             .transpose()
     }
 
-    fn back_up(&self, now: RunTime, folder: &Path) -> Result<PathBuf> {
+    fn back_up(&self, name: &str, now: RunTime, folder: &Path) -> Result<PathBuf> {
         std::fs::create_dir_all(folder)
             .with_context(|| format!("creating {}", folder.display()))?;
         // Finder shows a colon in a name as a slash.
-        let name = format!("secondsticks-{now}.db").replace(':', "-");
+        let name = format!("{name}-{now}.db").replace(':', "-");
         let copy = folder.join(name);
         ensure!(!copy.exists(), "{} already exists", copy.display());
         self.conn
@@ -639,23 +680,34 @@ impl Writer<'_> {
         hash: &FullHash,
         method: CheckMethod,
     ) -> Result<()> {
-        let (file, drive, path) = (copy.file.as_str(), copy.drive.as_str(), copy.path.as_str());
-        let known = self
-            .tx
-            .prepare_cached(
-                "SELECT 1 FROM current_locations WHERE file_id = ?1 AND drive_id = ?2 AND path = ?3",
-            )?
-            .exists([file, drive, path])?;
-        ensure!(
-            known,
-            "cannot save a check of {path:?}: file {file} is not recorded there"
-        );
+        let row = self.current_row(copy)?.with_context(|| {
+            format!(
+                "cannot save a check of {:?}: file {} is not recorded there",
+                copy.path.as_str(),
+                copy.file
+            )
+        })?;
         self.tx.execute(
-            "INSERT INTO checks (file_id, drive_id, path, full_hash, method, checked_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![file, drive, path, hash.as_str(), method.as_str(), self.time],
+            "INSERT INTO checks (location_id, full_hash, method, checked_at)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![row, hash.as_str(), method.as_str(), self.time],
         )?;
         Ok(())
+    }
+
+    /// The row that says this copy is there now, or `None` if none does.
+    fn current_row(&self, copy: &Location) -> Result<Option<i64>> {
+        let row = self
+            .tx
+            .prepare_cached(
+                "SELECT id FROM current_locations WHERE file_id = ?1 AND drive_id = ?2 AND path = ?3",
+            )?
+            .query_row(
+                [copy.file.as_str(), copy.drive.as_str(), copy.path.as_str()],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(row)
     }
 
     /// Adds the file if it is new. Returns whether it wrote.
@@ -694,6 +746,33 @@ impl Writer<'_> {
                 ])
                 .with_context(|| format!("recording {:?}", location.path.as_str()))?;
         }
+        Ok(())
+    }
+
+    /// Notes that secondsticks itself renamed a copy on its drive. The new row points at the old one, so
+    /// what was proven about the copy still counts, and still says when and where it was read.
+    pub fn record_rename(&self, from: &Location, to: &DrivePath) -> Result<()> {
+        let old = self.current_row(from)?.with_context(|| {
+            format!(
+                "{:?} was renamed, but is not in the catalog",
+                from.path.as_str()
+            )
+        })?;
+        self.record_locations(&[LocationChange {
+            location: from.clone(),
+            presence: Presence::Missing,
+        }])?;
+        self.tx.execute(
+            "INSERT INTO locations (file_id, drive_id, path, missing, recorded_at, renamed_from)
+             VALUES (?1, ?2, ?3, 0, ?4, ?5)",
+            params![
+                from.file.as_str(),
+                from.drive.as_str(),
+                to.as_str(),
+                self.time,
+                old
+            ],
+        )?;
         Ok(())
     }
 
@@ -744,6 +823,13 @@ impl Writer<'_> {
     }
 }
 
+pub fn clock() -> Result<RunTime> {
+    let since = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .context("the computer's clock is set before 1970")?;
+    RunTime::from_millis(i64::try_from(since.as_millis())?)
+}
+
 fn connect(path: &Path) -> Result<Connection> {
     let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     conn.busy_timeout(Duration::from_secs(5))?;
@@ -755,6 +841,7 @@ fn create_schema(path: &Path) -> Result<()> {
     let mut conn = connect(path)?;
     let tx = write_transaction(&mut conn)?;
     tx.execute_batch(SCHEMA)?;
+    tx.execute_batch(VIEWS)?;
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     tx.commit()?;
     Ok(())

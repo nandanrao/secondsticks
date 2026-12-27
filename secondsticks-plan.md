@@ -296,7 +296,8 @@ CREATE TABLE scans (
   folder       TEXT NOT NULL,     -- from the top of the drive; empty = all of it
   started_at   TEXT NOT NULL,     -- the run
   finished_at  TEXT NOT NULL,
-  completed    INTEGER NOT NULL   -- 1 = every folder and file in it was read
+  completed    INTEGER NOT NULL,  -- 1 = every folder and file in it was read
+  types        INTEGER NOT NULL DEFAULT 1  -- the version of the list of file types it looked for (§5.2)
 );
 
 CREATE TABLE locations (
@@ -305,14 +306,13 @@ CREATE TABLE locations (
   drive_id     TEXT NOT NULL REFERENCES drives(id),
   path         TEXT NOT NULL,     -- from the top of the drive; includes the filename
   missing      INTEGER NOT NULL DEFAULT 0,  -- 1 = no longer here
-  recorded_at  TEXT NOT NULL
+  recorded_at  TEXT NOT NULL,
+  renamed_from INTEGER REFERENCES locations(id)  -- where this copy was until secondsticks renamed it
 );
 
 CREATE TABLE checks (
   id          INTEGER PRIMARY KEY,  -- the newest row is the highest
-  file_id     TEXT NOT NULL REFERENCES files(id),
-  drive_id    TEXT NOT NULL REFERENCES drives(id),
-  path        TEXT NOT NULL,      -- from the top of the drive
+  location_id INTEGER NOT NULL REFERENCES locations(id),  -- the copy that was read, where it was then
   full_hash   TEXT NOT NULL,      -- BLAKE3 of the full contents of this copy
   method      TEXT NOT NULL CHECK (method IN ('verify', 'copy_source', 'copy_readback')),
   checked_at  TEXT NOT NULL
@@ -437,7 +437,8 @@ CREATE INDEX drive_roles_drive     ON drive_roles (drive_id);
 CREATE INDEX scans_drive           ON scans (drive_id);
 CREATE INDEX locations_file_path   ON locations (file_id, drive_id, path);
 CREATE INDEX locations_drive_path  ON locations (drive_id, path);
-CREATE INDEX checks_file_path      ON checks (file_id, drive_id, path);
+CREATE INDEX locations_renamed_from ON locations (renamed_from);
+CREATE INDEX checks_location       ON checks (location_id);
 CREATE INDEX annotations_file_kind ON annotations (file_id, kind);
 CREATE INDEX annotations_original  ON annotations (value ->> 'original')
   WHERE kind = 'proxy_of';
@@ -452,11 +453,24 @@ FROM drive_details AS d
 WHERE id = (SELECT max(id) FROM drive_details WHERE drive_id = d.drive_id);
 
 CREATE VIEW current_locations AS
-SELECT file_id, drive_id, path, recorded_at
+SELECT id, file_id, drive_id, path, recorded_at
 FROM locations AS l
 WHERE missing = 0
   AND id = (SELECT max(id) FROM locations
             WHERE file_id = l.file_id AND drive_id = l.drive_id AND path = l.path);
+
+-- The last check of each copy, wherever it was then: secondsticks renaming a copy does not change what
+-- is in it, so a check from before still says something about it.
+CREATE VIEW last_checks AS
+WITH RECURSIVE been (location_id, earlier_id) AS (
+  SELECT id, id FROM locations WHERE missing = 0
+  UNION ALL
+  SELECT b.location_id, l.renamed_from FROM been AS b JOIN locations AS l ON l.id = b.earlier_id
+  WHERE l.renamed_from IS NOT NULL
+)
+SELECT b.location_id, max(c.id) AS check_id
+FROM been AS b JOIN checks AS c ON c.location_id = b.earlier_id
+GROUP BY b.location_id;
 
 CREATE VIEW current_copies AS
 SELECT l.file_id, f.size, l.drive_id, d.label, d.role, l.path,
@@ -464,15 +478,17 @@ SELECT l.file_id, f.size, l.drive_id, d.label, d.role, l.path,
 FROM current_locations AS l
 JOIN files AS f ON f.id = l.file_id
 JOIN current_drives AS d ON d.drive_id = l.drive_id
-LEFT JOIN checks AS c ON c.id = (
-  SELECT max(id) FROM checks
-  WHERE file_id = l.file_id AND drive_id = l.drive_id AND path = l.path
-    AND checked_at >= l.recorded_at);
+LEFT JOIN last_checks AS last ON last.location_id = l.id
+LEFT JOIN checks AS c ON c.id = last.check_id;
+
+CREATE VIEW checked_files AS
+SELECT c.id, l.file_id, l.drive_id, l.path, c.full_hash, c.method, c.checked_at
+FROM checks AS c JOIN locations AS l ON l.id = c.location_id;
 
 CREATE VIEW full_hash_conflicts AS
 SELECT file_id, drive_id, path, full_hash, method, checked_at
-FROM checks
-WHERE file_id IN (SELECT file_id FROM checks
+FROM checked_files
+WHERE file_id IN (SELECT file_id FROM checked_files
                   GROUP BY file_id HAVING count(DISTINCT full_hash) > 1);
 
 CREATE VIEW proxies AS
@@ -484,8 +500,9 @@ WHERE kind = 'proxy_of';
 ```
 
 `current_locations` can return several rows per file, one per copy, including copies on unplugged and retired drives.
-`current_copies` adds the size, the drive's name and role, and the last check of that copy. A check from before the file
-last appeared there does not count, because it was of an earlier copy. `proxies` leaves paths out so
+`current_copies` adds the size, the drive's name and role, and the last check of that copy. A check is tied to one appearance
+of a copy, so a check of an earlier copy at the same path does not count (§3.8). `checked_files` gives each check with the place that
+was read. `proxies` leaves paths out so
 that each proxy appears once.
 
 **Read through the views.** Code outside the store asks for `proxies`, `current_locations` and the others; it
@@ -555,8 +572,12 @@ changed since Tuesday" is worth knowing. It is the one exception to adding no ro
 ### 3.8 `checks`
 
 A full hash says that **one copy, on one drive, was whole at one time**. It is evidence about that copy, so it is never saved
-on the file.
+on the file. A check refers to the `locations` row that says the copy is there, so it is about one appearance of that copy. If
+the file goes missing and comes back, it is a new row, with no checks yet.
 
+- **A copy that secondsticks itself renames keeps its checks.** Its new `locations` row points at the old one in `renamed_from`, and
+  `last_checks` follows those links. No check is copied or changed: it still says when the bytes were read, and at which path.
+  A rename that a scan found has no such link, because somebody else moved the file and only its samples were compared.
 - It is plain BLAKE3 of the whole contents, the same as the `b3sum` tool prints. The cost is one full read. Disk speed is the
   limit: about 27 minutes for a real 703 GB drive at the 420–440 MB/s measured on it.
 - `method` says why it was read: `verify`, `copy_source` (read while copying from it) or `copy_readback` (read back after
@@ -565,6 +586,16 @@ on the file.
 - **One file, two different full hashes** means that a copy is damaged, or that two different files share a fingerprint. Both are
   kept. `full_hash_conflicts` lists every check of such files, including old ones, so damage to a file's only copy
   shows too.
+
+### 3.9 Changing the tables
+
+The number in SQLite's `user_version` says which version of the tables a database has. A command that opens an older one first
+copies it into `backups/`, then updates it in one transaction. If anything does not fit, nothing changes and the command stops.
+An older secondsticks refuses a newer database.
+
+| Version | What changed |
+|---|---|
+| 2 | `scans.types`; `checks` refer to `locations` instead of repeating the file, drive and path; `locations.renamed_from` |
 
 ---
 

@@ -525,6 +525,57 @@ fn only_a_recorded_copy_can_be_checked() {
     let absent = at(1, "B", "a");
     let result = run.save(|w| w.record_check(&absent, &full('1'), CheckMethod::Verify));
     assert!(result.is_err());
+    drop(run);
+    film.scan(&drive(1, "BF_1"), "", &[]);
+    let mut run = film.store.start_run(time(91_000)).unwrap();
+    let gone = at(1, "A", "a");
+    let result = run.save(|w| w.record_check(&gone, &full('1'), CheckMethod::Verify));
+    assert!(result.is_err(), "the newest row says it is missing");
+}
+
+fn rename(film: &mut Film, steps: &[(&str, &str)]) -> RunTime {
+    let steps = steps.to_vec();
+    let to = |path| DrivePath::new(path).unwrap();
+    let renamed = film.save(|w| {
+        steps
+            .iter()
+            .try_for_each(|(from, new)| w.record_rename(&at(1, from, "a"), &to(new)))
+    });
+    renamed.0
+}
+
+#[test]
+fn a_proven_hash_follows_a_rename_and_still_says_where_it_was_read() {
+    let mut film = Film::new();
+    let d = drive(1, "BF_1");
+    film.scan(&d, "", &[("A", "a")]);
+    let when = film.check(1, "A", "a", '1');
+    rename(&mut film, &[("A", "parked"), ("parked", "B")]);
+    rename(&mut film, &[("B", "C")]);
+    film.scan(&d, "", &[("C", "a")]);
+
+    let copies = film.store.current_copies().unwrap();
+    assert_eq!(copies.len(), 1);
+    assert_eq!(copies[0].location, at(1, "C", "a"));
+    let checked = copies[0].checked.clone().unwrap();
+    assert_eq!((checked.hash, checked.at), (full('1'), when));
+    let checks = film.store.checks(&id("a")).unwrap();
+    assert_eq!(checks[0].location, at(1, "A", "a"));
+
+    film.scan(&d, "", &[("C", "a"), ("A", "a")]);
+    let copies = film.store.current_copies().unwrap();
+    assert_eq!(copies[0].checked, None, "a new copy at the old place");
+    assert!(copies[1].checked.is_some());
+}
+
+#[test]
+fn a_rename_a_scan_found_proves_nothing() {
+    let mut film = Film::new();
+    let d = drive(1, "BF_1");
+    film.scan(&d, "", &[("A", "a")]);
+    film.check(1, "A", "a", '1');
+    film.scan(&d, "", &[("B", "a")]);
+    assert_eq!(film.store.current_copies().unwrap()[0].checked, None);
 }
 
 #[test]
@@ -651,6 +702,121 @@ fn runs_never_share_a_time() {
             .unwrap();
         assert_eq!(run.time(), time(expected));
     }
+}
+
+const D: &str = "00000000-0000-0000-0000-000000000001";
+
+/// A database as version 1 made it, with what `rows` adds.
+fn version_1(folder: &Path, rows: &str) -> PathBuf {
+    let path = folder.join("film.db");
+    let conn = Connection::open(&path).unwrap();
+    conn.execute_batch(include_str!("version_1.sql")).unwrap();
+    conn.execute_batch(&format!(
+        "INSERT INTO files VALUES ('a', 10, '2026-01-01T00:00:00.000Z');
+         INSERT INTO drives VALUES ('{D}', '2026-01-01T00:00:00.000Z');
+         INSERT INTO drive_details VALUES (1, '{D}', 'BF_1', 'apfs', 9, '2026-01-01T00:00:00.000Z');
+         INSERT INTO drive_roles VALUES (1, '{D}', 'main', '2026-01-01T00:00:00.000Z');
+         INSERT INTO scans VALUES (1, '{D}', '', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:01.000Z', 1);
+         INSERT INTO locations VALUES (1, 'a', '{D}', 'A', 0, '2026-01-01T00:00:00.000Z');
+         INSERT INTO locations VALUES (2, 'a', '{D}', 'B', 0, '2026-01-01T00:00:00.000Z');
+         INSERT INTO locations VALUES (3, 'a', '{D}', 'B', 1, '2026-01-02T00:00:00.000Z');
+         {rows}"
+    ))
+    .unwrap();
+    conn.pragma_update(None, "user_version", 1).unwrap();
+    path
+}
+
+fn a_check(path: &str, day: u8) -> String {
+    let hash = "1".repeat(64);
+    format!(
+        "INSERT INTO checks (file_id, drive_id, path, full_hash, method, checked_at)
+         VALUES ('a', '{D}', '{path}', '{hash}', 'verify', '2026-01-0{day}T12:00:00.000Z');"
+    )
+}
+
+/// The columns, keys and indexes of every table, and every view. The text of a table differs, because
+/// SQLite keeps it as it was typed.
+fn shape(conn: &Connection) -> Vec<String> {
+    let list = |sql: &str| -> Vec<String> {
+        let mut query = conn.prepare(sql).unwrap();
+        let columns = query.column_count();
+        let rows = query.query_map([], |r| {
+            let values: Vec<_> = (0..columns).map(|i| r.get_ref(i).unwrap()).collect();
+            Ok(format!("{values:?}"))
+        });
+        rows.unwrap().map(|r| r.unwrap()).collect()
+    };
+    let mut out = list("SELECT name, sql FROM sqlite_master WHERE type = 'view' ORDER BY name");
+    out.extend(list(
+        "SELECT type, name, tbl_name FROM sqlite_master ORDER BY type, name",
+    ));
+    for (table, _) in TABLES {
+        out.extend(list(&format!("PRAGMA table_info({table})")));
+        out.extend(list(&format!("PRAGMA foreign_key_list({table})")));
+    }
+    out
+}
+
+fn backups(folder: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(folder.join("backups")) else {
+        return Vec::new();
+    };
+    entries.map(|e| e.unwrap().path()).collect()
+}
+
+#[test]
+fn version_1_is_updated_with_everything_in_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let checks = a_check("A", 1) + &a_check("B", 1);
+    let path = version_1(dir.path(), &checks);
+    let before = dump(&Connection::open(&path).unwrap());
+
+    let store = Store::open(&path).unwrap();
+    let new = Film::new();
+    assert_eq!(shape(&store.conn), shape(&new.store.conn));
+    let copies = store.current_copies().unwrap();
+    assert_eq!(copies.len(), 1);
+    assert_eq!(copies[0].checked.as_ref().unwrap().hash, full('1'));
+    let checked = store.checks(&id("a")).unwrap();
+    let places: Vec<_> = checked.iter().map(|c| c.location.clone()).collect();
+    assert_eq!(places, [at(1, "A", "a"), at(1, "B", "a")]);
+    assert_eq!(dump(&store.conn).len(), before.len());
+    drop(store);
+
+    let copies = backups(dir.path());
+    assert_eq!(copies.len(), 1);
+    assert_eq!(dump(&Connection::open(&copies[0]).unwrap()), before);
+    Store::open(&path).unwrap();
+    assert_eq!(backups(dir.path()).len(), 1, "it is updated once");
+}
+
+#[test]
+fn version_1_is_left_alone_if_a_check_belongs_to_no_copy() {
+    for (path, day) in [("nowhere", 1), ("B", 2)] {
+        let dir = tempfile::tempdir().unwrap();
+        let database = version_1(dir.path(), &(a_check("A", 1) + &a_check(path, day)));
+        let all = |path: &Path| {
+            let conn = Connection::open(path).unwrap();
+            (dump(&conn), shape(&conn))
+        };
+        let before = all(&database);
+        let error = format!("{:#}", Store::open(&database).err().unwrap());
+        assert!(error.contains("nothing was changed"), "{error}");
+        assert_eq!(all(&database), before);
+    }
+}
+
+#[test]
+fn version_1_is_not_updated_while_another_command_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = version_1(dir.path(), "");
+    let lock = File::open(dir.path()).unwrap();
+    // SAFETY: the descriptor belongs to `lock`, which is open for the whole call.
+    assert_eq!(unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) }, 0);
+    let error = format!("{:#}", Store::open(&path).err().unwrap());
+    assert!(error.contains("another secondsticks command"), "{error}");
+    assert!(backups(dir.path()).is_empty());
 }
 
 #[test]

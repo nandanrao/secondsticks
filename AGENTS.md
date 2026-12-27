@@ -30,7 +30,7 @@ achieves.
   One exception: every scan that ends adds one row to `scans`, to say when the drive was last seen.
 - **The quick fingerprint is the identity.** A file's ID comes from its size and samples of its contents
   (plan §3.2). It does not prove a copy: a full BLAKE3 hash does, and is saved in `checks` as evidence
-  about that one copy, never in `files`. Never change the fingerprint recipe; it would change every ID. Filenames
+  about that one copy, never in `files`. It refers to the copy's row in `locations`. Never change the fingerprint recipe; it would change every ID. Filenames
   can change and can repeat across cards; use them only where an NLE requires it.
 - **Confidence scores must be honest.** Their entire purpose is telling the editor which 15%
   to look at. Never inflate a score to make a run look clean.
@@ -104,7 +104,7 @@ src/
 │   ├── inventory.rs  # walk + classify (§5.2)
 │   ├── riff.rs       # native BWF/bext/iXML/data chunk parser (§7)
 │   ├── ffmpeg.rs     # probe, decode, frame extract — incl. truncation check
-│   ├── store.rs      # SQLite store: every table (§3), defined in schema.sql
+│   ├── store.rs      # SQLite store: every table (§3), defined in schema.sql and views.sql
 │   ├── drives.rs     # plugged-in drives, and which one a path is on (§3.7)
 │   ├── hash.rs       # reads files for the quick fingerprint and full hash (§3.2, §3.8)
 │   ├── project.rs    # find or start a project folder; settings file (§5.1)

@@ -7,10 +7,9 @@ mod progress;
 pub mod scan;
 pub mod undo;
 
-use crate::core::run::RunTime;
-use anyhow::{Context, Result};
+pub use crate::io::store::clock as now;
+use anyhow::Result;
 use serde::Serialize;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 /// The `--json` result, in the same shape for every command.
 #[derive(Debug, Serialize)]
@@ -47,13 +46,6 @@ impl Report {
 pub fn print_json(value: &impl Serialize) -> Result<()> {
     println!("{}", serde_json::to_string_pretty(value)?);
     Ok(())
-}
-
-pub fn now() -> Result<RunTime> {
-    let since = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .context("the computer's clock is set before 1970")?;
-    RunTime::from_millis(i64::try_from(since.as_millis())?)
 }
 
 /// Prints rows in columns; those listed in `right` are lined up on the right.
