@@ -24,7 +24,7 @@ No models, no cost.
      They are rough work, for reference.
    - `probe.json` holds ffprobe results for the footage drive.
    - Day numbers repeat between the two rounds, so name the day folders with both: `R2 DAY 20/CAMERA/A027/…` and `R2 DAY 20/SOUND/…`.
-2. **Database** (§3): the four tables, views and indexes, foreign keys on, one writer at a time.
+2. **Database** (§3): the tables, views and indexes, foreign keys on, one writer at a time.
 3. **`init`** (§5.1), including checking the settings file.
 4. **`scan`** (§5.2). Replaces the existing `scan`; reuse its ffprobe and folder-walking code where it fits. Includes linking existing
    proxies (§5.4) and `proxies_as_originals` (§6.4).
@@ -45,7 +45,7 @@ Commit each step on its own, with its tests.
 On the test space, not only on generated files:
 
 1. **Scanning the ten days works**, with every file either cataloged or reported.
-2. **A second scan adds no rows.**
+2. **A second scan adds no rows**, except one in `scans`.
 3. **Renaming, moving, copying and deleting** files in `run/` is recognised, and annotations stay attached.
 4. **An interrupted scan** finishes correctly when run again.
 5. **An unplugged or unreadable folder** never marks files as missing.

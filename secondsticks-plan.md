@@ -66,7 +66,7 @@ The user's own films first. Folder layouts, languages and models stay settings, 
 | Never rename, move or change a source file | Premiere matches proxies by filename, and changes break offload checksums. People may rename or move files themselves; a rescan recognises them |
 | Generated files stay out of the media folders | They can be deleted and rebuilt |
 | The database only gains rows (one exception, §3.6) | Nothing learned or decided is lost |
-| Running something twice changes nothing the second time | Safe to repeat, and paid work is not repeated |
+| Running something twice changes nothing the second time, except that each scan is noted (§3.7) | Safe to repeat, and paid work is not repeated |
 | A file is identified by its contents, not its name | Names change and repeat across cards |
 
 ---
@@ -113,7 +113,7 @@ In the usual order. `$` means it calls a paid model.
 | Command | Needs | Saves |
 |---|---|---|
 | [`init`](#51-init) | an empty folder | database, settings |
-| [`scan`](#52-scan) | a media folder | files, locations, `probe`, `scene_take` |
+| [`scan`](#52-scan) | a media folder | files, drives, locations, the scan itself, `probe`, `scene_take` |
 | [`days`](#53-days) | `scan`, folder pattern | `day_devices` rows |
 | [`proxy`](#54-proxy) | `scan` | proxy files, `proxy_of` |
 | [`transcribe`](#55-transcribe) `$` | `scan` | `transcript` |
@@ -192,6 +192,7 @@ BAD_FEMINIST/                ← project folder
 ├── proxies/                 ← can be rebuilt
 ├── work/                    ← saved frames, contact sheets, slate clips. Can be rebuilt
 ├── out/                     ← exports (§11)
+├── backups/                 ← the database as it was before each `undo`
 └── logs/
 ```
 
@@ -200,22 +201,69 @@ BAD_FEMINIST/                ← project folder
 | Table | Holds |
 |---|---|
 | `files` | what exists |
+| `drives` | which drives have been seen |
+| `drive_details` | what each drive has been called, its filesystem and size |
+| `drive_roles` | what each drive is for |
+| `scans` | when each drive or folder was looked at, and whether all of it was |
 | `locations` | where each file has been |
+| `checks` | the full hash each copy had when it was read |
 | `annotations` | everything learned about a file |
 | `day_devices` | which devices ran on a shoot day, and how their clocks differ |
 
 ```sql
 CREATE TABLE files (
-  id          TEXT PRIMARY KEY,   -- BLAKE3 of the full contents
+  id          TEXT PRIMARY KEY,   -- quick fingerprint, q1:...
   size        INTEGER NOT NULL,
   created_at  TEXT NOT NULL
 );
 
+CREATE TABLE drives (
+  id          TEXT PRIMARY KEY,   -- volume UUID
+  created_at  TEXT NOT NULL
+);
+
+CREATE TABLE drive_details (
+  id           INTEGER PRIMARY KEY,  -- the newest row is the highest
+  drive_id     TEXT NOT NULL REFERENCES drives(id),
+  label        TEXT NOT NULL,     -- BF_1
+  filesystem   TEXT NOT NULL,     -- apfs, hfs, exfat...
+  capacity     INTEGER NOT NULL,  -- bytes
+  recorded_at  TEXT NOT NULL
+);
+
+CREATE TABLE drive_roles (
+  id           INTEGER PRIMARY KEY,  -- the newest row is the highest
+  drive_id     TEXT NOT NULL REFERENCES drives(id),
+  role         TEXT NOT NULL CHECK (role IN ('main', 'backup', 'retired')),
+  recorded_at  TEXT NOT NULL
+);
+
+CREATE TABLE scans (
+  id           INTEGER PRIMARY KEY,
+  drive_id     TEXT NOT NULL REFERENCES drives(id),
+  folder       TEXT NOT NULL,     -- from the top of the drive; empty = all of it
+  started_at   TEXT NOT NULL,     -- the run
+  finished_at  TEXT NOT NULL,
+  completed    INTEGER NOT NULL   -- 1 = every folder and file in it was read
+);
+
 CREATE TABLE locations (
+  id           INTEGER PRIMARY KEY,  -- the newest row is the highest
   file_id      TEXT NOT NULL REFERENCES files(id),
-  path         TEXT NOT NULL,     -- includes the filename
+  drive_id     TEXT NOT NULL REFERENCES drives(id),
+  path         TEXT NOT NULL,     -- from the top of the drive; includes the filename
   missing      INTEGER NOT NULL DEFAULT 0,  -- 1 = no longer here
   recorded_at  TEXT NOT NULL
+);
+
+CREATE TABLE checks (
+  id          INTEGER PRIMARY KEY,  -- the newest row is the highest
+  file_id     TEXT NOT NULL REFERENCES files(id),
+  drive_id    TEXT NOT NULL REFERENCES drives(id),
+  path        TEXT NOT NULL,      -- from the top of the drive
+  full_hash   TEXT NOT NULL,      -- BLAKE3 of the full contents of this copy
+  method      TEXT NOT NULL CHECK (method IN ('verify', 'copy_source', 'copy_readback')),
+  checked_at  TEXT NOT NULL
 );
 
 CREATE TABLE annotations (
@@ -244,31 +292,71 @@ Rows are only ever added.
 
 ### 3.2 `files`
 
-- The ID is a full BLAKE3 hash: identical contents are the same file, wherever they are and
-  whatever they are called. Changed contents are a new file.
-- It is a true identity, so it also proves that a copy is exact, and it survives losing the
-  database: a rescan gives every file the same ID.
-- The cost is one full read per file. Disk speed is the limit: about 27 minutes for a real
-  703 GB drive at the 420–440 MB/s measured on it. Working day by day keeps this small.
+- **The ID is a quick fingerprint** of the file's size and a few samples of its contents. It takes about 640 KB of reading,
+  however large the file is, so a whole drive can be cataloged in minutes rather than hours.
+- It depends on nothing else: not the name, date, folder or drive. Copies share an ID wherever they are, and after losing the
+  database a rescan gives every file the same ID.
+- **It finds copies; it does not prove them.** Damage between the samples does not change it. Only a full hash of each copy
+  proves that it is whole (§3.8).
+- A change to a file's size, start or end gives it a new ID, so it becomes a new file.
+
+**The recipe, version `q1`.** It never changes, because every ID would change with it. A better recipe would get a new prefix.
+
+1. **Under 1 MiB** (1,048,576 bytes): read the whole file.
+2. **Otherwise** read ten chunks of 65,536 bytes. Chunk `i`, from 0 to 9, starts at byte `floor(i × (size − 65536) / 9)`, so the
+   first starts the file and the last ends it.
+3. **If fewer than 4 of the 8 middle chunks hold more than one byte value**, read the whole file instead. Otherwise silent
+   recordings of one length would all look the same.
+4. Take the BLAKE3 hash (32 bytes) of these, one after the other:
+
+| Bytes | What |
+|---|---|
+| 16 | the text `secondsticks q1` and a newline (0x0A) |
+| 1 | `W` if the whole file was read, `S` if sampled |
+| 8 | the size in bytes, unsigned, smallest byte first |
+| the rest | the whole contents, or the ten chunks in order |
+
+5. The ID is `q1:` and the hash as 64 lowercase hex digits.
+
+The first 25 bytes always have the same layout, so a whole file can never be confused with a sampled one. Fixed examples, worked
+out by a separate program, are in the tests:
+
+| Contents | ID |
+|---|---|
+| empty | `q1:f532a16f4c82fe213e5b3ca5024cc20aacf36b9a9dae37864fa0b6eddd9ca2b2` |
+| `abc` | `q1:38f1fa463e539a2293aa85caf276cdf5aea75cfbf3816c37198db259d2e6569d` |
+| 1,048,576 zeros (read whole) | `q1:17fd61a3286725bdc7d030a9dbb43838121c788da9f314b4a427ab4d7bf38443` |
+| 3,000,001 bytes, byte `i` being `(i × 2654435761 mod 2³²) >> 24` (sampled) | `q1:284370a6a1778594aa4ec2bf01e0cb85640d450632129088d77be4d5450e0273` |
+
+A file whose size or modified time changes while it is being read, or that is replaced, fails and is not recorded.
 
 ### 3.3 `locations`
 
 An append-only log of where each file has been. A row is written only when something changes.
 
-A file can be in several places at once, so each path is tracked on its own: **the newest row for a
-file and path says whether the file is still there.** Two copies, one deleted, the other renamed:
+A place is a drive (§3.7) and a path from the top of that drive. The full path is worked out only while the drive is
+plugged in, because the same drive can appear at a different place next time.
+
+A file can be in several places at once, so each place is tracked on its own: **the newest row for a
+file, drive and path says whether the file is still there.** Two copies on one drive, one deleted, the other renamed:
 
 | path | missing | recorded_at | What happened |
 |---|---|---|---|
-| `/SHOOT_01/A.MP4` | 0 | Oct 5 | first seen |
-| `/SHOOT_02/A.MP4` | 0 | Oct 6 | a copy appears |
-| `/SHOOT_01/A.MP4` | 1 | Oct 9 | that copy was deleted |
-| `/SHOOT_02/A.MP4` | 1 | Oct 12 | renamed: gone from the old name |
-| `/SHOOT_02/B.MP4` | 0 | Oct 12 | found under the new one |
+| `SHOOT_01/A.MP4` | 0 | Oct 5 | first seen |
+| `SHOOT_02/A.MP4` | 0 | Oct 6 | a copy appears |
+| `SHOOT_01/A.MP4` | 1 | Oct 9 | that copy was deleted |
+| `SHOOT_02/A.MP4` | 1 | Oct 12 | renamed: gone from the old name |
+| `SHOOT_02/B.MP4` | 0 | Oct 12 | found under the new one |
 
 A file that comes back gets a new row with `missing = 0`. A file is truly missing only when it has
-no current location. If a path now holds different contents, the old file is missing there and the
+no current location on any drive. If a path now holds different contents, the old file is missing there and the
 new file is present.
+
+Looking at one folder of one drive says nothing about anywhere else, so it never marks files missing on another drive or
+outside that folder. A file that is there but cannot be read is not missing either.
+
+Paths are kept exactly as the drive gives them. Drives can spell an accented letter in two ways, and HFS+ always uses the
+longer one, so compare paths on two drives only after bringing both to one spelling.
 
 A file moved to another drive looks like a copy until the old drive is scanned again. Anything
 about to use a file checks that it is still at that path first.
@@ -292,18 +380,48 @@ One row per thing learned.
 ### 3.5 Views and indexes
 
 ```sql
-CREATE INDEX locations_file_path   ON locations (file_id, path);
-CREATE INDEX locations_path        ON locations (path);
+CREATE INDEX drive_details_drive   ON drive_details (drive_id);
+CREATE INDEX drive_roles_drive     ON drive_roles (drive_id);
+CREATE INDEX scans_drive           ON scans (drive_id);
+CREATE INDEX locations_file_path   ON locations (file_id, drive_id, path);
+CREATE INDEX locations_drive_path  ON locations (drive_id, path);
+CREATE INDEX checks_file_path      ON checks (file_id, drive_id, path);
 CREATE INDEX annotations_file_kind ON annotations (file_id, kind);
 CREATE INDEX annotations_original  ON annotations (value ->> 'original')
   WHERE kind = 'proxy_of';
 
+CREATE VIEW current_drives AS
+SELECT d.drive_id, d.label, d.filesystem, d.capacity,
+       (SELECT role FROM drive_roles WHERE drive_id = d.drive_id
+        ORDER BY id DESC LIMIT 1)              AS role,            -- NULL = not said yet
+       (SELECT max(started_at) FROM scans WHERE drive_id = d.drive_id
+        AND completed = 1 AND folder = '')     AS last_full_scan   -- NULL = never
+FROM drive_details AS d
+WHERE id = (SELECT max(id) FROM drive_details WHERE drive_id = d.drive_id);
+
 CREATE VIEW current_locations AS
-SELECT file_id, path, recorded_at
+SELECT file_id, drive_id, path, recorded_at
 FROM locations AS l
 WHERE missing = 0
-  AND rowid = (SELECT max(rowid) FROM locations
-               WHERE file_id = l.file_id AND path = l.path);
+  AND id = (SELECT max(id) FROM locations
+            WHERE file_id = l.file_id AND drive_id = l.drive_id AND path = l.path);
+
+CREATE VIEW current_copies AS
+SELECT l.file_id, f.size, l.drive_id, d.label, d.role, l.path,
+       c.full_hash, c.method, c.checked_at     -- NULL = this copy was never checked
+FROM current_locations AS l
+JOIN files AS f ON f.id = l.file_id
+JOIN current_drives AS d ON d.drive_id = l.drive_id
+LEFT JOIN checks AS c ON c.id = (
+  SELECT max(id) FROM checks
+  WHERE file_id = l.file_id AND drive_id = l.drive_id AND path = l.path
+    AND checked_at >= l.recorded_at);
+
+CREATE VIEW full_hash_conflicts AS
+SELECT file_id, drive_id, path, full_hash, method, checked_at
+FROM checks
+WHERE file_id IN (SELECT file_id FROM checks
+                  GROUP BY file_id HAVING count(DISTINCT full_hash) > 1);
 
 CREATE VIEW proxies AS
 SELECT value ->> 'original' AS original_id,
@@ -313,10 +431,12 @@ FROM annotations
 WHERE kind = 'proxy_of';
 ```
 
-`current_locations` can return several rows per file, one per copy. `proxies` leaves paths out so
+`current_locations` can return several rows per file, one per copy, including copies on unplugged and retired drives.
+`current_copies` adds the size, the drive's name and role, and the last check of that copy. A check from before the file
+last appeared there does not count, because it was of an earlier copy. `proxies` leaves paths out so
 that each proxy appears once.
 
-**Read through the views.** Code outside the store asks for `proxies` and `current_locations`; it
+**Read through the views.** Code outside the store asks for `proxies`, `current_locations` and the others; it
 does not know that a proxy link is JSON or that locations are a log. The storage can then change
 without changing its readers.
 
@@ -334,13 +454,65 @@ rows with that timestamp, in one transaction:
 ```
 DELETE FROM annotations WHERE created_at  = :run;
 DELETE FROM day_devices WHERE created_at  = :run;
+DELETE FROM checks      WHERE checked_at  = :run;
+DELETE FROM scans       WHERE started_at  = :run;
 DELETE FROM locations   WHERE recorded_at = :run;
+DELETE FROM drive_roles WHERE recorded_at = :run;
+DELETE FROM drive_details WHERE recorded_at = :run;
 DELETE FROM files       WHERE created_at  = :run;
+DELETE FROM drives      WHERE created_at  = :run;
 ```
 
 No run edits older rows, so this puts the database back as it was before that run, and the previous answers become the latest
 again. It is the only time rows are deleted. Timestamps have milliseconds, and two commands may not write at once, so
-no two runs share one.
+no two runs share one. A run always gets a later time than the last one, even if the computer's clock was set back.
+
+What this means for each kind of row:
+
+- **Names and roles** go back to what they were before.
+- **Checks** are lost, and have to be read again.
+- **A scan** no longer counts, so the drive was last seen at the scan before.
+
+A run cannot be undone while later rows rely on it. For locations that means a later row or check of the same copy, or a
+later completed scan of that place: it found the log to be right, which would no longer be so.
+
+### 3.7 Drives and scans
+
+The footage is spread over several drives, not all plugged in at once, so the database has to know which is which.
+
+- **A drive is its volume UUID.** Its name and where it is mounted are not used: two drives can have one name, and macOS
+  mounts the second as `BF_1 1`.
+- **Names are a log, like locations.** `drives` holds only the UUID. When a drive's name, filesystem or size changes, a new
+  `drive_details` row is added, and the newest one counts. A renamed drive keeps all its files.
+- **Roles are a log too:** `main`, `backup` or `retired`, or none until a person says. Files on a `retired` drive stay in the
+  log, but are not copies to rely on.
+- **A volume with no UUID is refused**, such as a network folder. So is the sealed macOS volume, whose UUID changes with
+  each update; the Mac's own files are on its data volume.
+- **An exact clone of a disk has the same UUID.** Two plugged in together are refused. One at a time they look like the same
+  drive, so do not make backups by cloning a whole disk block by block.
+- **A drive that is erased gets a new UUID** and becomes a new drive. The files on the old one still look present, because
+  nothing can scan it again. Mark it `retired`.
+
+**`scans`** says when a drive was last fully seen. Every scan that ends adds one row, even if nothing changed: "nothing
+changed since Tuesday" is worth knowing. It is the one exception to adding no rows on a second run.
+
+- `completed` is 1 only if every folder and file in it could be read. It is saved together with the files found missing, as the last
+  step, so an interrupted scan cannot count. A scan that was killed leaves no row; one that had to stop leaves a 0.
+- A scan covers its `folder` and everything inside, and nothing else.
+
+### 3.8 `checks`
+
+A full hash says that **one copy, on one drive, was whole at one time**. It is evidence about that copy, so it is never saved
+on the file.
+
+- It is plain BLAKE3 of the whole contents, the same as the `b3sum` tool prints. The cost is one full read. Disk speed is the
+  limit: about 27 minutes for a real 703 GB drive at the 420–440 MB/s measured on it.
+- `method` says why it was read: `verify`, `copy_source` (read while copying from it) or `copy_readback` (read back after
+  copying to it).
+- `checked_at` is the run, so a check in a long run may have been read later than it says, never earlier.
+- **One file, two different full hashes** means that a copy is damaged, or that two different files share a fingerprint. Both are
+  kept. `full_hash_conflicts` lists every check of such files, including old ones, so damage to a file's only copy
+  shows too.
 
 ---
 
@@ -402,7 +574,7 @@ Each one lists what it takes, what it does, what it saves and what can go wrong.
 **scene 69A take 1**, camera clip `A028C001` and Zoom file `69A_001_Tr1.WAV`, from Day 21.
 
 - **Real** examples use values read from those files. File IDs are invented, since nothing has been
-  fingerprinted with BLAKE3 yet, and long ones are shortened.
+  fingerprinted yet, and long ones are shortened.
 - **Made up** examples show the shape only. No model has been run on this film.
 
 ### 5.1 `init`
@@ -450,16 +622,16 @@ Finds the video and audio in a folder, and records what each file is and where i
 | | |
 |---|---|
 | **Takes** | `scan <folder>` |
-| **Saves** | `files`, `locations`; annotations `probe`, `scene_take`, and `proxy_of` for existing proxies |
+| **Saves** | `files`, the drive, `locations`, `scans`; annotations `probe`, `scene_take`, and `proxy_of` for existing proxies |
 | **Skips** | a file already known at that path with the same size |
 | **Fails if** | the folder, or any folder inside it, cannot be read. Otherwise its files would look missing |
 
 **What it does**
 
 1. Finds video and audio, ignoring everything else.
-2. Fingerprints new files by reading them in full.
-3. Records each new location, and marks files that are gone from inside this folder as missing. Files
-   elsewhere are left alone, so an unplugged drive does not look like lost footage.
+2. Makes the quick fingerprint of each new file (§3.2).
+3. Records the drive and each new location, and marks files that are gone from inside this folder as missing. Files
+   elsewhere and on other drives are left alone, so an unplugged drive does not look like lost footage.
 4. Probes new files, and reads the scene, take and track names a recorder wrote.
 5. Links existing proxies (§5.4).
 6. Reports what is new, moved, copied, missing, unreadable or variable frame rate.
@@ -502,7 +674,7 @@ This is evidence, not truth: `BADFEM_61A_001.WAV` says scene **24** inside.
 **When proxies stand in for originals**, see the setting in §6.4.
 
 **Known gap:** a file changed without changing size is not noticed. A `--verify` option could reread
-everything later.
+everything later. A changed or damaged file can also keep its ID; only a full hash shows it (§3.8).
 
 ### 5.3 `days`
 
@@ -880,7 +1052,8 @@ Prints everything known about one file. Free, saves nothing.
 ```json
 {
   "file": "b3f1…",
-  "locations": ["/Volumes/Bad Feminist 4/MEDIA IN/01_VIDEO/DAY 21/VIDEO/A028/CLIP/A028C001_260928JN.MP4"],
+  "locations": [{"drive": "Bad Feminist 4", "plugged_in": true,
+                 "path": "MEDIA IN/01_VIDEO/DAY 21/VIDEO/A028/CLIP/A028C001_260928JN.MP4"}],
   "day": "21", "device": "Camera A",
   "proxies": ["90cd…"],
   "annotations": {
@@ -938,7 +1111,7 @@ Takes back everything one run saved. Free.
 $ secondsticks undo
 2026-12-26T19:12:40.118Z   slate_read     18 rows, 9 files
 2026-12-26T18:04:11.220Z   transcript      9 rows, 9 files
-2026-12-26T17:50:02.904Z   scan           27 files, 27 locations, 27 probe, 8 scene_take
+2026-12-26T17:50:02.904Z   scan           27 files, 27 locations, 1 drive, 1 drive_detail, 1 scan, 27 probe, 8 scene_take
 ```
 
 - It copies the database file first.
@@ -1225,7 +1398,7 @@ A confident wrong slate is worse than none, so those count most.
 
 ### 6.6 Automated tests
 
-- **Every command, twice:** the second run adds no rows and makes no paid calls.
+- **Every command, twice:** the second run adds no rows, except one in `scans` for a scan, and makes no paid calls.
 - **`scan`:** rename, move, copy, delete, restore and replace files between scans, including one of two copies.
   Annotations must stay attached.
 - **`undo`:** after any command, the database matches a copy made before it; refused when later rows depend on it.

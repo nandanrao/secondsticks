@@ -1,13 +1,16 @@
+mod cli;
 mod core;
 mod emit;
 mod fixture;
 mod io;
 
 use crate::core::model::Manifest;
+use crate::core::run::RunTime;
 use crate::io::ffprobe::{self, Kind, Probe};
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
 use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 
 #[derive(Parser)]
 #[command(name = "secondsticks", version, about = "Pre-NLE dailies pipeline")]
@@ -18,6 +21,23 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
+    /// Start a film in the current folder: an empty database and a settings file.
+    Init {
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// List recent runs, or take back everything one run saved.
+    Undo {
+        /// The run's time, as listed.
+        run: Option<RunTime>,
+        /// Show what would be removed.
+        #[arg(long, requires = "run")]
+        dry_run: bool,
+        #[arg(long)]
+        json: bool,
+    },
+
     /// Inventory + VFR gate. No API calls, no cost.
     Scan { folder: PathBuf },
 
@@ -54,8 +74,23 @@ enum Cmd {
     },
 }
 
-fn main() -> Result<()> {
-    match Cli::parse().cmd {
+/// Exit code 2 means the command could not run (plan §2.2).
+fn main() -> ExitCode {
+    match run(Cli::parse().cmd) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("Error: {e:#}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn run(cmd: Cmd) -> Result<()> {
+    match cmd {
+        Cmd::Init { json } => cli::init::run(&std::env::current_dir()?, json),
+        Cmd::Undo { run, dry_run, json } => {
+            cli::undo::run(&std::env::current_dir()?, run, dry_run, json)
+        }
         Cmd::Scan { folder } => scan(&folder),
         Cmd::Fixture { folder, script } => build_fixture(&folder, script.as_deref()),
         Cmd::Emit {

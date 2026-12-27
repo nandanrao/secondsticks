@@ -21,9 +21,13 @@ achieves.
 - **Generated output stays out of the media folders.** Media stays pristine; generated files can
   be deleted and rebuilt. The store cannot: it holds human decisions (plan §3).
 - **The store is append-only.** One SQLite database per film. `files`, `locations`,
-  `annotations` and `day_devices` only ever gain rows, except when undoing a run (plan §3.6).
+  `checks`, `drives`, `drive_details`, `drive_roles`, `scans`, `annotations` and `day_devices` only ever
+  gain rows, except when undoing a run (plan §3.6).
 - **Fully idempotent.** Re-runs skip completed work, and write no rows when nothing changed.
-- **The fingerprint is the identity.** A file's ID is the BLAKE3 hash of its contents. Filenames
+  One exception: every scan that ends adds one row to `scans`, to say when the drive was last seen.
+- **The quick fingerprint is the identity.** A file's ID comes from its size and samples of its contents
+  (plan §3.2). It does not prove a copy: a full BLAKE3 hash does, and is saved in `checks` as evidence
+  about that one copy, never in `files`. Never change the fingerprint recipe; it would change every ID. Filenames
   can change and can repeat across cards; use them only where an NLE requires it.
 - **Confidence scores must be honest.** Their entire purpose is telling the editor which 15%
   to look at. Never inflate a score to make a run look clean.
@@ -73,6 +77,11 @@ src/
 ├── cli/              # SHELL — one file per command (§5)
 ├── core/             # PURE — no IO, no async, no ffmpeg, no network
 │   ├── model.rs      # domain types: Device, Segment, Clip, Take, Manifest
+│   ├── drive.rs      # drive identity and roles, and paths relative to a drive (§3.7)
+│   ├── location.rs   # which location rows a scan should add (§3.3)
+│   ├── hash.rs       # the quick fingerprint recipe (§3.2)
+│   ├── run.rs        # the timestamp every row of a run shares (§3.6)
+│   ├── settings.rs   # secondsticks.yaml: shape, checks, template (§5.1)
 │   ├── transient.rs  # clap detection over &[f32] — envelope, candidate scoring (§5.13)
 │   ├── slate.rs      # grammar-constrained slate parsing, phonetic/homophone tables (§5.7)
 │   ├── segment.rs    # continuous roll → take-regions (§8)
@@ -84,7 +93,10 @@ src/
 │   ├── inventory.rs  # walk + classify (§5.2)
 │   ├── riff.rs       # native BWF/bext/iXML/data chunk parser (§7)
 │   ├── ffmpeg.rs     # probe, decode, frame extract — incl. truncation check
-│   ├── store.rs      # SQLite store: all four tables (§3)
+│   ├── store.rs      # SQLite store: every table (§3), defined in schema.sql
+│   ├── drives.rs     # plugged-in drives, and which one a path is on (§3.7)
+│   ├── hash.rs       # reads files for the quick fingerprint and full hash (§3.2, §3.8)
+│   ├── project.rs    # find or start a project folder; settings file (§5.1)
 │   └── models/       # model interface + one adapter per provider; Gemini first (§4)
 ├── emit/             # xmeml, metadata.csv, xmp sidecars — pure render + thin write (§11)
 │   └── xml.rs        # hand-rolled XML writer; see its module doc for why not quick-xml
