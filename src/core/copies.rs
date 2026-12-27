@@ -199,7 +199,7 @@ pub struct Total {
 }
 
 impl Total {
-    pub(super) fn add(&mut self, bytes: u64) {
+    pub fn add(&mut self, bytes: u64) {
         self.files += 1;
         self.bytes += bytes;
     }

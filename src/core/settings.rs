@@ -1,7 +1,9 @@
 //! The film's settings file, `secondsticks.yaml` (plan §5.1).
 
+use crate::core::{backup, ignore};
 use anyhow::{bail, Context, Result};
 use serde::Deserialize;
+use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -12,6 +14,29 @@ pub struct Settings {
     pub models: Models,
     #[serde(default)]
     pub proxies_as_originals: bool,
+    /// By name, for `backup <name>`.
+    #[serde(default)]
+    pub backups: BTreeMap<String, Backup>,
+    /// Folders that a backup skips, and that are not reported as gaps (`core::ignore`).
+    #[serde(default)]
+    pub ignore: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Backup {
+    pub copy: Vec<FolderPair>,
+    /// More folders on the target that files may be moved out of.
+    #[serde(default)]
+    pub also_move_from: Vec<String>,
+}
+
+/// Each is a drive, a colon and a folder.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FolderPair {
+    pub from: String,
+    pub to: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -43,6 +68,19 @@ pub fn parse(yaml: &str) -> Result<Settings> {
     let settings: Settings = serde_saphyr::from_str(yaml)?;
     if settings.film.name.trim().is_empty() {
         bail!("film: name is empty");
+    }
+    for (name, b) in &settings.backups {
+        let plain = |c: char| c.is_alphanumeric() || matches!(c, '-' | '_');
+        if name.is_empty() || !name.chars().all(plain) {
+            bail!("backups: {name:?} should have only letters, digits, - and _");
+        }
+        let pairs = b.copy.iter().flat_map(|p| [&p.from, &p.to]);
+        for place in pairs.chain(&b.also_move_from) {
+            backup::split(place).with_context(|| format!("in the backup {name:?}"))?;
+        }
+    }
+    for pattern in &settings.ignore {
+        ignore::check(pattern)?;
     }
     Ok(settings)
 }
@@ -80,6 +118,19 @@ models:
 
 # true when the camera files are elsewhere and their proxies stand in for them.
 proxies_as_originals: false
+
+# Backups, each with a name. `secondsticks backup film --plan` shows what one would do. A place is a
+# drive's name, a colon and a folder; leave the folder empty for the whole drive.
+# backups:
+#   film:
+#     copy:
+#       - {{from: "BF_1:SHOOT", to: "Backup:SHOOT"}}
+#     # Optional: old folders on the backup drive that files may be moved out of.
+#     also_move_from: ["Backup:OLD"]
+
+# Folders that backups skip, with all that is in them: files not worth keeping, and folders whose files
+# are all in another folder too. * is any part of a name, ** any folders.
+# ignore: ["BF_1:Proxies", "**/Transcodes"]
 "#
     ))
 }
@@ -154,6 +205,32 @@ proxies_as_originals: false
             let s = parse(&template(name).unwrap()).unwrap();
             assert_eq!(s.film.name, name);
             assert_eq!(s.folders, None);
+        }
+    }
+
+    #[test]
+    fn commented_backup_example_is_valid_once_uncommented() {
+        let text = template("x").unwrap();
+        let (start, end) = text.split_at(text.find("# backups:").unwrap());
+        let uncommented = end.replace("\n# ", "\n").replacen("# ", "", 1);
+        let kept = |line: &&str| !line.starts_with("Folders that") && !line.starts_with("are all");
+        let end: Vec<&str> = uncommented.lines().filter(kept).collect();
+        let settings = parse(&(start.to_string() + &end.join("\n"))).unwrap();
+        let film = &settings.backups["film"];
+        assert_eq!(film.copy[0].from, "BF_1:SHOOT");
+        assert_eq!(film.also_move_from, ["Backup:OLD"]);
+        assert_eq!(settings.ignore.len(), 2);
+    }
+
+    #[test]
+    fn bad_backups_are_refused() {
+        for bad in [
+            "backups: {f: {copy: [{from: A, to: \"B:x\"}]}}",
+            "backups: {\"a/b\": {copy: []}}",
+            "backups: {f: {copy: [], move: []}}",
+            "ignore: [\"*\"]",
+        ] {
+            assert!(parse(&format!("{FULL}{bad}\n")).is_err(), "{bad}");
         }
     }
 
