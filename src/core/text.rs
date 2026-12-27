@@ -50,6 +50,19 @@ pub fn duration(d: Duration) -> String {
     }
 }
 
+/// Always in MB/s, so that drives can be compared.
+pub fn speed(bytes: u64, took: Duration) -> String {
+    format!("{:.0} MB/s", mb_per_s(bytes, took))
+}
+
+/// 0 when no time has passed.
+pub fn mb_per_s(bytes: u64, took: Duration) -> f64 {
+    if took.is_zero() {
+        return 0.0;
+    }
+    bytes as f64 / 1e6 / took.as_secs_f64()
+}
+
 /// Time left if the rest goes as fast as what is done, or `None` before there is anything to go by.
 pub fn time_left(done: u64, total: u64, elapsed: Duration) -> Option<Duration> {
     if done == 0 || elapsed.is_zero() {
@@ -91,6 +104,13 @@ mod tests {
             assert_eq!(count(n), text);
         }
         assert_eq!(files(1), "1 file");
+    }
+
+    #[test]
+    fn speeds_are_in_megabytes() {
+        let s = Duration::from_secs;
+        assert_eq!(speed(1_500_000_000, s(1)), "1500 MB/s");
+        assert_eq!(speed(500, s(0)), "0 MB/s");
     }
 
     #[test]

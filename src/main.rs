@@ -52,6 +52,21 @@ enum Cmd {
         json: bool,
     },
 
+    /// Read cataloged files in full and save their hashes. Only reads from the drives.
+    Verify {
+        /// Drives, by name or UUID, or folders on them. Without any, every connected drive.
+        #[arg(value_name = "FOLDER OR DRIVE")]
+        places: Vec<PathBuf>,
+        /// Read copies again even if they were already checked.
+        #[arg(long)]
+        redo: bool,
+        /// Show what would be read and about how long it would take, and save nothing.
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long)]
+        json: bool,
+    },
+
     /// List known drives, or say what one is for.
     Drives {
         #[command(subcommand)]
@@ -138,6 +153,15 @@ fn run(cmd: Cmd) -> Result<ExitCode> {
             dry_run,
             json,
         } => return cli::scan::run(&here, &folder, cli::scan::Options { redo, dry_run }, json),
+        Cmd::Verify {
+            places,
+            redo,
+            dry_run,
+            json,
+        } => {
+            let options = cli::verify::Options { redo, dry_run };
+            return cli::verify::run(&here, &places, options, json);
+        }
         Cmd::Drives { action: None, json } => cli::drives::list(&here, json),
         Cmd::Drives {
             action:

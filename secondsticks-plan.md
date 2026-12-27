@@ -116,6 +116,7 @@ In the usual order. `$` means it calls a paid model.
 | [`scan`](#52-scan) | a drive or a folder of one | files, the drive, locations, the scan itself |
 | [`drives`](#514-drives) | `scan` | nothing, or what a drive is for |
 | [`copies`](#515-copies) | `scan` of each drive, and their roles | nothing; says what is backed up |
+| [`verify`](#516-verify) | `scan`, and the drives plugged in | `checks` |
 | [details](#later-details-of-each-file) (later) | `scan` | `probe`, `scene_take`, `proxy_of` |
 | [`days`](#53-days) | `scan`, folder pattern | `day_devices` rows |
 | [`proxy`](#54-proxy) | `scan` | proxy files, `proxy_of` |
@@ -155,7 +156,7 @@ run in any order. A proxy, if there is one, is used for small frames because it 
 | Exit code | Meaning |
 |---|---|
 | 0 | everything worked |
-| 1 | it ran, but some files failed |
+| 1 | it ran, but some files failed, or `verify` found or knows of full hashes that disagree |
 | 2 | it could not run: no project, bad settings, missing key |
 
 `run` is the time stamped on every row the command wrote (§3.6).
@@ -510,6 +511,8 @@ on the file.
 
 - It is plain BLAKE3 of the whole contents, the same as the `b3sum` tool prints. The cost is one full read. Disk speed is the
   limit: about 27 minutes for a real 703 GB drive at the 420–440 MB/s measured on it.
+- **It must be read from the drive.** macOS keeps recently read files in memory, and hashing that would prove nothing. `verify`
+  first drops the file from memory, then reads with the cache off.
 - `method` says why it was read: `verify`, `copy_source` (read while copying from it) or `copy_readback` (read back after
   copying to it).
 - `checked_at` is the run, so a check in a long run may have been read later than it says, never earlier.
@@ -1323,6 +1326,51 @@ drives. It compares the size of all different files on main drives with what the
 - **It only knows what scans saw.** "Not backed up" is said only when there is a backup drive and every one has been completely
   scanned, with no unfinished scan since. Until then it says "not found on a backup so far".
 - It warns about every drive that was never completely scanned or has no role.
+
+### 5.16 `verify`
+
+Reads cataloged files in full, from the drive itself, and saves the full hash of each copy (§3.8). Free, and only reads from the
+drives.
+
+| | |
+|---|---|
+| **Takes** | `verify [folder or drive...] [--redo] [--dry-run]`. A drive is its name or UUID. With none, every connected drive |
+| **Saves** | `checks` |
+| **Skips** | a copy already checked since it appeared at that path, unless `--redo` |
+| **Fails if** | a named drive is not plugged in, a named folder has nothing cataloged, or another command is writing |
+
+**What it does**
+
+1. Takes the list of files from the catalog, not from a new look at the drive. It does not notice new files: scan first.
+2. Reads each drive's files one at a time in path order, and different drives at the same time. Reading and hashing also
+   overlap, so the slower of the two sets the pace.
+3. Checks that each file still has the size and quick fingerprint in the catalog. If not, it reports "changed since the last
+   scan" and saves nothing for it.
+4. Asks the file system whether the same drive is still there, then saves, after every file. One thread does all the saving.
+5. Compares with every earlier check of the same file, on any drive.
+
+**Stopping.** Ctrl-C is safe at any time and loses at most the file being read on each drive. Run it again and it carries on. The
+exception is `--redo`, which starts from the beginning; name folders to do it in parts. `scan` and `verify` cannot run at the same
+time in one project (§3.6).
+
+**When full hashes disagree** it says so at once and again at the end, lists every check of that file, and exits 1. It never says
+which copy is bad, because the hashes do not show that. Disagreements found earlier are listed on every run, for the whole catalog,
+and also exit 1: the log keeps them even after the copy has been replaced.
+
+**When something goes wrong**
+
+| | What happens |
+|---|---|
+| A file cannot be read | reported; the rest goes on |
+| A drive disappears | that drive stops; the others go on |
+| The save fails | everything stops |
+
+- **`--dry-run`** reads up to 512 MB of the largest waiting file on each drive to measure its speed, and works out the time from
+  that. A spinning disk gets slower towards its end, so the real time can be longer.
+- It keeps the Mac awake with `caffeinate` until it ends. Closing a laptop's lid can still put it to sleep.
+- Progress is shown for each drive: files, bytes, speed and time left. In a log it is one line a minute.
+- **Speed:** 1,150–1,230 MB/s on a 6 GB test file on the Mac's own SSD, against 850–950 when reading and hashing took turns.
+  Hashing alone runs at about 1,200–1,400, so an external drive is the limit, not the hashing.
 
 ## 6. Development Space and Testing
 

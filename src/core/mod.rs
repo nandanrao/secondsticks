@@ -10,3 +10,4 @@ pub mod scan;
 #[allow(dead_code)]
 pub mod settings;
 pub mod text;
+pub mod verify;

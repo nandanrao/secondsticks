@@ -6,6 +6,7 @@ pub mod init;
 mod progress;
 pub mod scan;
 pub mod undo;
+pub mod verify;
 
 use crate::core::run::RunTime;
 use anyhow::{Context, Result};
