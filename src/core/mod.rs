@@ -18,3 +18,4 @@ pub mod steps;
 pub mod text;
 #[allow(dead_code)]
 pub mod tree;
+pub mod verify;

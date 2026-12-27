@@ -6,6 +6,7 @@ pub mod init;
 mod progress;
 pub mod scan;
 pub mod undo;
+pub mod verify;
 
 pub use crate::io::store::clock as now;
 use anyhow::Result;

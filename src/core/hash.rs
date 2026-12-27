@@ -9,6 +9,7 @@ use std::fmt;
 
 pub const CHUNK: usize = 64 * 1024;
 const CHUNKS: usize = 10;
+pub const SAMPLED_BYTES: u64 = (CHUNK * CHUNKS) as u64;
 /// Smaller files are read whole.
 const SAMPLED_FROM: u64 = 1024 * 1024;
 /// Of the eight chunks between the first and last, how many must hold more than one byte value.

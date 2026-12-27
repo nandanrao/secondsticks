@@ -75,7 +75,27 @@ secondsticks copies --gaps    # folders with files that are on main drives only
 - Files are counted by contents, not by place. A small XML that several folders share counts as backed up if the backup has it once.
 - After an update that adds file types, drives have to be scanned again. `drives` says so, and it is quick.
 - The answer is as old as the last scan of each drive, shown at the top. **Read the warnings at the end.**
-- Full hashes are not made by any command yet, so for now files are at best "quick fingerprints match".
+- "Full hashes match" needs `verify`, below, on both drives.
+
+## Prove that the copies are whole
+
+`scan` reads only a small part of each file. `verify` reads all of it, so it finds damage that `scan` cannot. It takes hours: about
+an hour or more for a 2 TB SSD, and 10 or more for a large spinning disk.
+
+```bash
+secondsticks verify --dry-run                    # how much there is to read, and about how long
+secondsticks verify                              # every connected drive, all at the same time
+secondsticks verify "BF_1"                       # one drive
+secondsticks verify "/Volumes/BF_1/DAY 1"        # one folder
+```
+
+- Scan first: it reads the files in the catalog, and does not look for new ones.
+- **Ctrl-C is safe.** Run it again and it carries on with the files it has not read yet.
+- It keeps the Mac awake. Leave a laptop's lid open.
+- It cannot run at the same time as `scan`.
+- `--redo` reads files again that were already checked, from the beginning.
+- **FULL HASHES DISAGREE** means that two copies of a file are not the same, or that one copy changed between two reads. It does not
+  say which is good. Look at them before deleting anything.
 
 ## Undo
 
@@ -88,8 +108,8 @@ This changes only the database, and keeps a copy of it in `backups/` first.
 
 ## For scripts
 
-Every command above takes `--json`. The exit code is 0 if all went well, 1 if some files could not be read, and 2 if the command
-could not run.
+Every command above takes `--json`. The exit code is 0 if all went well, 1 if some files could not be read or full hashes
+disagree, and 2 if the command could not run.
 
 ## Working on the code
 

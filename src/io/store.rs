@@ -572,7 +572,11 @@ impl Store {
         }
         let error = std::io::Error::last_os_error();
         if error.kind() == std::io::ErrorKind::WouldBlock {
-            bail!("another secondsticks command is writing to this project; wait for it to finish");
+            bail!(
+                "another secondsticks command is writing to this project, and only one can at a time. \
+                 `scan` and `verify` write for as long as they run, so they cannot run together. \
+                 Wait for it to finish, or stop it with Ctrl-C: run again, it carries on from there"
+            );
         }
         Err(error).with_context(|| format!("locking {}", folder.display()))
     }
