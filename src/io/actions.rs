@@ -160,7 +160,7 @@ pub fn copy(job: &CopyJob, watch: Watch) -> Result<CopyEnd> {
         return Ok(CopyEnd::ReadBackDiffers(format!(
             "THE COPY DID NOT READ BACK AS IT WAS WRITTEN: {hash} was written, and {read_back} came back. The \
              drive, its cable or its case may be failing. The bad copy is kept as the hidden file {mismatch}, \
-             and while it is there this copy is not tried again"
+             and while it is there nothing is copied to that place"
         )));
     }
     (watch.at)(Stage::ReadBack)?;

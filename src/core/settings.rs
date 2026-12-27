@@ -14,7 +14,7 @@ pub struct Settings {
     pub models: Models,
     #[serde(default)]
     pub proxies_as_originals: bool,
-    /// By name, for `backup <name>`.
+    /// By name, for `plan <name>`.
     #[serde(default)]
     pub backups: BTreeMap<String, Backup>,
     /// Folders that a backup skips, and that are not reported as gaps (`core::ignore`).
@@ -119,7 +119,7 @@ models:
 # true when the camera files are elsewhere and their proxies stand in for them.
 proxies_as_originals: false
 
-# Backups, each with a name. `secondsticks backup film --plan` shows what one would do. A place is a
+# Backups, each with a name. `secondsticks plan film` shows what one would do. A place is a
 # drive's name, a colon and a folder; leave the folder empty for the whole drive.
 # backups:
 #   film:
