@@ -264,7 +264,7 @@ fn put_everything(desk: &Desk) -> BTreeMap<String, String> {
         ("new folder/moved.mov", "chain/moved.mov"),
     ];
     for (i, (wanted, now)) in on_both.into_iter().enumerate() {
-        let contents = film(i as u8, 3_000_000 + i);
+        let contents = film(i as u8, 800_000 + i);
         put(&desk.source, wanted, &contents);
         put(&desk.target.join("FILM"), now, &contents);
     }

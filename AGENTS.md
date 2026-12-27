@@ -19,8 +19,8 @@ achieves.
   or move files outside the tool, and a rescan must recognise them.
 - **In a plan's target, files may be moved and renamed**, including changing filenames to match the source, but
   only after a clear warning and the person's approval (plan §2.4). The tool never changes the source, never
-  changes a file's contents, never overwrites and never deletes. Only the planning is built; nothing moves,
-  renames or copies a file yet.
+  changes a file's contents, never overwrites and never deletes. Only `apply` changes a drive, only through
+  `TargetDisk` in `io/disk.rs`, and it does only what is in a plan file. Never run it on a real drive to test it.
 - **Generated output stays out of the media folders.** Media stays pristine; generated files can
   be deleted and rebuilt. The store cannot: it holds human decisions (plan §3).
 - **The store is append-only.** One SQLite database per film. `files`, `locations`,
@@ -60,6 +60,7 @@ system OpenBLAS, breaks static linking and cross-compilation).
 cargo build --release          # build
 cargo run -- scan <folder>     # catalog a drive or folder; run inside a film's project folder
 cargo test                     # run tests
+cargo test image_ -- --ignored --test-threads 1   # `apply` on disk images; run after changing it
 cargo test <name>              # single test
 cargo clippy -- -D warnings    # lint
 cargo fmt                      # format
@@ -89,8 +90,13 @@ src/
 │   ├── copies.rs     # which files are backed up (§5.15)
 │   ├── tree.rs       # which file is where, as it is and as wanted, and the scope (§2.4)
 │   ├── names.rs      # when two names are the same to a Mac disk (§2.4)
-│   ├── reconcile.rs  # compare a tree with the wanted one: the plan and its totals (§2.4)
+│   ├── reconcile.rs  # compare a tree with the wanted one (§2.4)
 │   ├── steps.rs      # put a plan in a safe order, and check it against the drive (§2.4)
+│   ├── plan_file.rs  # the file a person approves, and what of it is left to do (§5.17)
+│   ├── schedule.rs   # which copies to start next (§2.4)
+│   ├── partial.rs    # names of unfinished copies (§5.18)
+│   ├── backup.rs     # the wanted tree of a backup (§5.17)
+│   ├── ignore.rs     # the user's list of folders to leave out (§5.1)
 │   ├── text.rs       # sizes, counts and times as people read them
 │   ├── settings.rs   # secondsticks.yaml: shape, checks, template (§5.1)
 │   ├── transient.rs  # clap detection over &[f32] — envelope, candidate scoring (§5.13)
@@ -107,6 +113,11 @@ src/
 │   ├── store.rs      # SQLite store: every table (§3), defined in schema.sql and views.sql
 │   ├── drives.rs     # plugged-in drives, and which one a path is on (§3.7)
 │   ├── hash.rs       # reads files for the quick fingerprint and full hash (§3.2, §3.8)
+│   ├── disk.rs       # drives held open; the only code that changes one (§5.18)
+│   ├── actions.rs    # copy one file, or rename one (§5.18)
+│   ├── details.rs    # dates and extended attributes of a copy (§5.18)
+│   ├── runner.rs     # carries out steps and saves each one (§2.4)
+│   ├── interrupt.rs  # Ctrl-C while a drive is being changed
 │   ├── project.rs    # find or start a project folder; settings file (§5.1)
 │   └── models/       # model interface + one adapter per provider; Gemini first (§4)
 ├── emit/             # xmeml, metadata.csv, xmp sidecars — pure render + thin write (§11)

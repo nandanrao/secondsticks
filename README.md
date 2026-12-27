@@ -3,7 +3,8 @@
 A catalog of everything shot on an independent film: what each file is, and which drives it is on. The design is in
 `secondsticks-plan.md`.
 
-It only ever **reads** from footage drives. Everything it learns goes in a project folder on your Mac.
+Only one command, `apply`, writes to a drive, and only to one you marked as a backup. Everything else only **reads** from them. What it learns
+goes in a project folder on your Mac.
 
 ## Install
 
@@ -68,6 +69,7 @@ secondsticks copies --gaps    # folders with files that are on main drives only
 | on main and backup, quick fingerprints match | a copy is there, with the same size and samples, but was not read in full |
 | on main and backup, but FULL HASHES DISAGREE | one copy may be damaged; look at it before deleting anything |
 | on main only: NOT BACKED UP | every backup drive was completely scanned and it is not there |
+| ignored, not backed up anywhere | every folder it is in is on your `ignore` list. **Check that you meant that** |
 | on main, not found on a backup so far | the same, but a backup drive has not been completely scanned |
 | unclear: on a drive with no role | set the drive's role first |
 
@@ -76,6 +78,38 @@ secondsticks copies --gaps    # folders with files that are on main drives only
 - After an update that adds file types, drives have to be scanned again. `drives` says so, and it is quick.
 - The answer is as old as the last scan of each drive, shown at the top. **Read the warnings at the end.**
 - "Full hashes match" needs `verify`, below, on both drives.
+
+## Back up
+
+Say in `secondsticks.yaml` which folder goes where, and what to leave out:
+
+```yaml
+backups:
+  film:
+    copy:
+      - {from: "BF_1:SHOOT", to: "Bad Feminist Backup:BF_1"}
+      - {from: "BF_2:SHOOT", to: "Bad Feminist Backup:BF_2"}
+ignore: ["BF_1:SHOOT/Transcodes", "**/Proxies"]
+```
+
+Then scan, plan and apply:
+
+```bash
+secondsticks scan "/Volumes/BF_1"                # and every other drive in the backup
+secondsticks plan film                           # shows what would happen, and writes a plan file
+secondsticks apply out/plan-film-1a2b3c4d5e6f.json
+```
+
+- `plan` works with the drives unplugged and changes nothing. **Read what it says**, above all how many filenames on the backup would
+  change. Several backups can have a name each, to compare them.
+- `apply` does what is in that file and nothing else. It shows the totals and waits for you to type `yes`.
+- **Nothing is ever deleted or overwritten, and the source is never changed.** Files on the backup that nothing wants are
+  *leftovers*. With any of those the plan cannot be applied: move them away yourself, or put them on the `ignore` list.
+- To let it move files out of an old folder of the backup, add `also_move_from: ["Bad Feminist Backup:OLD"]` to the backup.
+- Every copy is read back from the drive and compared, so it takes twice as long as copying alone.
+- **Ctrl-C is safe**, and so is pulling out a drive. Run the same command again and it carries on. Drives that are not plugged in
+  wait for the next time.
+- If a copy **did not read back as it was written**, the drive, its cable or its case may be failing. Look into that first.
 
 ## Prove that the copies are whole
 
@@ -104,12 +138,13 @@ secondsticks undo             # list what each run saved
 secondsticks undo <run>       # take one back
 ```
 
-This changes only the database, and keeps a copy of it in `backups/` first.
+It cannot take back a run that copied or renamed files on a drive. It changes only the database, and keeps a copy of it in `backups/` first.
 
 ## For scripts
 
 Every command above takes `--json`. The exit code is 0 if all went well, 1 if some files could not be read or full hashes
-disagree, and 2 if the command could not run.
+disagree, and 2 if the command could not run. `apply` needs `--yes` when nobody is at the terminal: use it only after a person has approved
+that plan.
 
 ## Working on the code
 

@@ -120,6 +120,8 @@ In the usual order. `$` means it calls a paid model.
 | [`drives`](#514-drives) | `scan` | nothing, or what a drive is for |
 | [`copies`](#515-copies) | `scan` of each drive, and their roles | nothing; says what is backed up |
 | [`verify`](#516-verify) | `scan`, and the drives plugged in | `checks` |
+| [`plan`](#517-plan) | `scan` of every folder in a named backup | nothing; writes a plan file |
+| [`apply`](#518-apply) | a plan file a person approved | locations, `checks`, **and files on a backup drive** |
 | [details](#later-details-of-each-file) (later) | `scan` | `probe`, `scene_take`, `proxy_of` |
 | [`days`](#53-days) | `scan`, folder pattern | `day_devices` rows |
 | [`proxy`](#54-proxy) | `scan` | proxy files, `proxy_of` |
@@ -159,8 +161,8 @@ run in any order. A proxy, if there is one, is used for small frames because it 
 | Exit code | Meaning |
 |---|---|
 | 0 | everything worked |
-| 1 | it ran, but some files failed, or `verify` found or knows of full hashes that disagree |
-| 2 | it could not run: no project, bad settings, missing key |
+| 1 | it ran, but some files failed or are waiting for a drive, or `verify` found or knows of full hashes that disagree |
+| 2 | it could not run: no project, bad settings, missing key, or a plan that cannot be applied or was not approved |
 
 `run` is the time stamped on every row the command wrote (§3.6).
 
@@ -187,21 +189,21 @@ a short sound clip around each slate, in `work/slates/`. `show` and `check` give
 
 ### 2.4 Making one tree match another
 
-**Built: the planning, as pure code. Not built: the executor, which carries a plan out, and `backup`.** No command uses it yet.
+**Built,** with one use case: backing up, through [`plan`](#517-plan) and [`apply`](#518-apply). The reasons for the design are in
+`documentation/backup.md`.
 
 Copying a tree, reorganising a disk and offloading a card are the same job: here is what is where, here is what should be.
 They differ only in the wanted tree.
 
 | Layer | What it does | What it knows |
 |---|---|---|
-| **Use cases**, such as `backup` | make the wanted tree, set the policy, warn and ask | what the job is for |
+| **Use cases**, such as backing up | make the wanted tree, set the policy, warn and ask | what the job is for |
 | **Engine** | compares, orders and runs | trees; nothing about backups |
 | **Actions** | copy, rename, verify | one file |
 
 - **There is no delete action.** A file in the target that is not wanted is a **leftover**. The engine lists leftovers and the caller
-  decides: `backup` will refuse any plan that has them.
-- **Planning and scanning are separate.** The planner takes trees as plain values and never scans or looks at a disk. A
-  use case scans first.
+  decides: a backup plan that has them cannot be applied.
+- **Planning and scanning are separate.** The planner takes trees as plain values and never scans or looks at a disk.
 - **The scope** is the folders of the target that the wanted tree describes completely. Files outside it are never moved and are not
   leftovers. If a file is to be copied to a drive that has it outside the scope, the plan says where. A use case must
   keep its source out of the scope, because everything in the scope may be renamed.
@@ -230,6 +232,10 @@ change a folder that is already there.
 
 **Checking.** Before a plan is run, it is checked against the free space, less a reserve, and against files and folders on the target
 that the catalog does not have, because `scan` keeps only the types it knows (§5.2).
+
+**Running.** Renames go one at a time, in order. Then copies: one at a time on a spinning disk or a disk that does not say what it is,
+two on an SSD. Each action is saved as soon as it is done. One that fails is reported and the rest go on: nothing can be overwritten, so a step that
+relied on it fails too, and safely.
 
 ---
 
@@ -543,6 +549,9 @@ What this means for each kind of row:
 - **Checks** are lost, and have to be read again.
 - **A scan** no longer counts, so the drive was last seen at the scan before.
 
+**A run that copied or renamed files on a drive cannot be undone.** Taking back its rows would leave the files as they are and the
+catalog wrong about them.
+
 A run cannot be undone while later rows rely on it. For locations that means a later row or check of the same copy, or a
 later completed scan of that place: it found the log to be right, which would no longer be so.
 
@@ -694,7 +703,18 @@ models:
   look: gemini/gemini-helium
 
 proxies_as_originals: false      # true when the camera files are elsewhere (§6.4)
+
+backups:                         # for `plan` (§5.17); any number, each with a name
+  film:
+    copy:                        # a drive, a colon and a folder; "BF_1:" is the whole drive
+      - {from: "BF_1:SHOOT", to: "Backup:BF_1"}
+    also_move_from: ["Backup:OLD"]   # optional: more folders on the target to move files out of
+
+ignore: ["BF_1:Transcodes", "**/Proxies"]   # folders to leave out of every backup
 ```
+
+An `ignore` entry fits a folder or file and everything in it. `*` stands for part of a name and `**` for any folders. Without a drive, it
+is about every drive.
 
 - `init` writes this file with a comment on every setting.
 - Every command checks it first. An unknown setting or a value of the wrong type stops with the line number, so
@@ -1240,6 +1260,7 @@ $ secondsticks undo
 ```
 
 - It copies the database file first.
+- It refuses runs that copied or renamed files on a drive (§3.6).
 - It only changes the database. Proxies, frames and other files stay where they are, and the next `scan` links those proxies again.
 
 ### 5.13 Inside the commands
@@ -1410,6 +1431,7 @@ Every file is in exactly one group. Copies are counted **by drive, never by path
 | `matched` | on main and backup, going by the quick fingerprint only |
 | `conflict` | on main and backup, but full hashes of the file have not all agreed |
 | `main_only` | on main drives only, even if on several of them |
+| `ignored` | on main drives only, and everywhere there on the `ignore` list (§5.1). No backup will have it |
 | `backup_only` | on backup drives only |
 | `no_role` | not on both, and on a drive with no role, which could be either |
 | `retired_only` | on retired drives only, which do not count as copies |
@@ -1418,12 +1440,12 @@ Every file is in exactly one group. Copies are counted **by drive, never by path
 Video and audio are shown apart from companion files, in the same groups. A file is a companion going by its newest name.
 
 **It counts contents, not places.** If two folders have the same small XML file and the backup has it once, `copies` calls it backed
-up. `backup --plan` (§2.4) is what says whether every place in a source has its match on the backup.
+up. `plan` (§5.17) is what says whether every place in a source has its match on the backup.
 
 It also counts, across the groups, files with several copies on one drive, files whose full hashes disagree, and files by number of
 drives. It compares the size of all different files on main drives with what the backup drives can hold.
 
-- **`--gaps`** lists the main-only files by drive and folder. With `--json` it lists each file too.
+- **`--gaps`** lists the main-only files by drive and folder, and then the ignored ones under a heading of their own. With `--json` it lists each file too.
 - **It only knows what scans saw.** "Not backed up" is said only when there is a backup drive and every one has been completely
   scanned, with no unfinished scan since. Until then it says "not found on a backup so far".
 - It warns about every drive that was never completely scanned, was scanned before all the known types were on the list, or has no role.
@@ -1472,6 +1494,78 @@ and also exit 1: the log keeps them even after the copy has been replaced.
 - Progress is shown for each drive: files, bytes, speed and time left. In a log it is one line a minute.
 - **Speed:** 1,150–1,230 MB/s on a 6 GB test file on the Mac's own SSD, against 850–950 when reading and hashing took turns.
   Hashing alone runs at about 1,200–1,400, so an external drive is the limit, not the hashing.
+
+### 5.17 `plan`
+
+Says what would make the target folders of a backup match its sources, and writes that down. Free. It reads only the settings and
+the catalog, so it works with every drive unplugged, and changes nothing on any drive.
+
+| | |
+|---|---|
+| **Takes** | `plan <name>`, a name under `backups` in the settings (§5.1) |
+| **Writes** | `out/plan-<name>-<digest>.json`. The same plan always gives the same file |
+| **Prints** | each pair and when both sides were last scanned; files and bytes in place, to move, to rename and to copy; leftovers by folder; conflicts |
+| **Fails if** | a folder involved is not completely known, or an `ignore` entry fits no cataloged file |
+
+- **The wanted tree** is every cataloged file in the source folders, at the same path in the target folder, less those on the ignore list.
+- **A folder is completely known** if a scan of it, or of a folder above it, finished with nothing unreadable, for all file types
+  known now, and no later scan of any part of it was left unfinished. If not, the comparison would be wrong, so there is no plan.
+- **Filename changes are counted apart** from files that only change folder.
+- **With leftovers or conflicts it exits 2.** The file is still written, to be studied, but `apply` refuses it.
+- Files on the target that the ignore list covers are not leftovers. They stay.
+- The targets must be drives with the role `backup`, and no drive can be both a source and a target.
+- The file has every action in order, as `from`, `to`, size and file ID, and a digest of its own contents, so that one that was cut
+  short or edited is noticed.
+
+### 5.18 `apply`
+
+Carries out a plan file, and nothing else. **The only command that changes a footage drive.** It never deletes, never overwrites, and never changes
+a source.
+
+| | |
+|---|---|
+| **Takes** | `apply <plan file> [--yes]` |
+| **Saves** | after each action: the new location; for a copy also two `checks`, of the source and of the copy |
+| **Skips** | actions already done |
+| **Refuses** | a plan with leftovers or conflicts, or one that was edited; a target that is not marked `backup`, or not APFS or HFS+ |
+
+**Before it starts**
+
+1. Works out which actions are left, from the catalog and from what is on the target.
+2. Looks at the target: is there room, less 1% of the drive up to 10 GB, and is anything in the way? If not, or if so, it stops.
+3. Shows the totals, with filename changes apart, and which drives are missing. A person types `yes`. Without a terminal it
+   needs `--yes`, for an agent whose person has approved this plan.
+
+**A copy**
+
+1. Opens the source for reading and checks its size and quick fingerprint.
+2. Makes a hidden partial file in the target folder, `.secondsticks-partial-…`, which `scan` never catalogs.
+3. Reads the source once, past macOS's memory, hashing and writing at the same time.
+4. Checks that the source did not change, and that its full hash is the same as in every earlier check of that file, on any drive.
+5. Copies the dates and extended attributes. If that fails it says so, and the copy still counts.
+6. Has the drive save everything (`F_FULLFSYNC`), reads the copy back from the drive, and compares.
+7. Gives it its name, which fails if anything has that name, and has the drive save that.
+8. Saves the location and both checks together.
+
+**A rename** checks the file's size and quick fingerprint, renames it in one step that fails if the new name is taken, has the drive save it, and
+adds a location that points at the old one, so its checks still count (§3.8).
+
+**Finding things.** Everything is opened from a handle on the top of the drive, never by its full path, and no link is followed. If the drive is pulled
+out the handle fails, so nothing can be written to the Mac's own disk. The volume's UUID is asked for before each action.
+
+**When something goes wrong**
+
+| | What happens |
+|---|---|
+| A file changed since the scan, or something is in its way | skipped and reported; the rest go on |
+| A copy reads back differently | reported loudly. The bad copy is kept as `.secondsticks-mismatch-…`, and nothing is copied to that place until a person deletes it |
+| The source's full hash is not what it was | not copied; `verify` helps to find which copy is damaged |
+| A drive is missing or pulled out | its actions wait for the next run |
+| Ctrl-C | the copy under way is given up; run it again to carry on |
+| Killed, or the power fails | the same. A finished file that was not saved yet is found by its samples and counts as there, but not as read in full |
+
+A partial file left behind is replaced when that copy starts again, and that is the only file it ever removes. If a new plan no longer copies to that
+place, the partial file stays until a person deletes it.
 
 ## 6. Development Space and Testing
 
@@ -1624,6 +1718,9 @@ A confident wrong slate is worse than none, so those count most.
 - **Slates:** second sticks, slate at the end, soft sticks, no sound, several slates in one clip, no slate.
 - **Clap detector:** a generated clap at a known position, found to within one sample.
 - **Plans (§2.4):** random trees on a disk in memory that refuses to overwrite, stopped after every step and planned again.
+- **`apply`:** the same scenarios on folders and, by hand, on APFS and HFS+ disk images: killed at every stage, a full disk, a target pulled
+  out, a source that changes, a copy that reads back wrong, swaps and chains. Sources are hashed before and after.
+  `cargo test image_ -- --ignored --test-threads 1`
 - **Failures:** damaged and empty files, WAVs with no metadata, a model that returns nonsense or refuses.
 - **ffmpeg can report success after writing a truncated file.** Always compare the output's length with the
   original's, and fail if they differ by more than a frame.
@@ -1809,7 +1906,7 @@ two languages.
 - **Listening for slates** the transcript missed, with an audio model. Add it to `slate find` if too many are missed.
 - **Clap search with no slate nearby.** A spike alone could be a door. If matching pairs an unlabelled file, look
   for its clap at the matching time.
-- **Organising files into folders:** a use case of §2.4 that still needs its own wanted tree, preview and undo.
+- **Organising files into folders:** a use case of §2.4 that still needs its own wanted tree.
 - **Offload reports.** Resolve 21 writes an `.mhl` and `md5sums.txt` per cloned folder. Reading them could prove
   an offload was exact.
 - **Sony camera XML files**, which hold extra camera details.

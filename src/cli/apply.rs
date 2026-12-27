@@ -348,10 +348,7 @@ fn question(plan: &PlanFile, disks: &Disks, steps: &[Step], before: u64) -> Stri
     lines.extend(plan.folders.iter().map(|f| format!("  {f}")));
     lines.extend(table_lines(&total_rows(&totals(steps)), &[1, 2]));
     if before > 0 {
-        lines.push(format!(
-            "  {} actions are done already",
-            text::count(before)
-        ));
+        lines.push(format!("  done already: {} actions", text::count(before)));
     }
     let names = plan.names();
     let needs = steps.iter().flat_map(|s| match s {
@@ -411,16 +408,18 @@ fn waiting(steps: &[Step], names: &DriveNames) -> BTreeMap<String, Total> {
 fn print(d: &Done, names: &DriveNames) {
     let o = &d.outcome;
     if d.before > 0 {
-        println!("{} actions were done before", text::count(d.before));
+        println!("done before: {} actions", text::count(d.before));
     }
     println!(
-        "renamed {}; copied and read back {}, {}, in {} ({} counting both)",
+        "renamed {}; copied and read back {}, {}",
         text::files(o.renamed),
         text::files(o.copied.files),
-        text::bytes(o.copied.bytes),
-        text::duration(d.took),
-        text::speed(2 * o.copied.bytes, d.took)
+        text::bytes(o.copied.bytes)
     );
+    if o.copied.bytes > 0 {
+        let pace = text::speed(2 * o.copied.bytes, d.took);
+        println!("took {}, {pace} counting both", text::duration(d.took));
+    }
     if o.already_there > 0 {
         println!(
             "{} found in place, going by samples; `secondsticks verify` reads them in full",
