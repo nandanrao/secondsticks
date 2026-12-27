@@ -11,7 +11,7 @@ checks the result. A separate Premiere plugin will later bring the catalog into 
 
 - **Part 1 (§1–7)** is the current design, from finding files to synced takes. §5 has the interface of every command.
 - **Part 2 (§8–11)** is later work, not yet redesigned.
-- Every command in §5 is built. How well each did on real footage is in §6.4. Not yet tried in Premiere: our proxies
+- Every command in §5 is built, but `sync` is about to be replaced by the layout in §5.14. How well each did on real footage is in §6.4. Not yet tried in Premiere: our proxies
   (§6.7) and the export (§5.17).
 
 ---
@@ -568,6 +568,8 @@ sound or models. What it is used for is not settled; it should help matching lat
 | 21 | `ZOOM F3` | 14933 | `start-time vote` | `{"agreed": 31, "of": 36, "runner_up": 6}` |
 | 21 | `LAV 1` | *empty* | `no clock` | `{}` |
 | 21 | `LAV 2` | *empty* | `no clock` | `{}` |
+
+**`no clock` is wrong for these lavs.** Their files' dates are a clock, and `sync` will use it (§5.14).
 
 `offset_s` is what to **add** to that device's clock to get the reference camera's. `69A_001` started at
 16:29:10; adding 14,933 seconds gives 20:38:03. `A028C001` started at 20:38:00.
@@ -1175,39 +1177,196 @@ analysis only if it confuses claps with other sharp sounds.
 
 ### 5.14 `sync`
 
-Finds which sound files were recorded during each clip, and exactly how they line up. Free.
+Lays out each shoot day: puts every recording from every device on one timeline, then lines up sound and picture exactly.
+Free, and needs nobody watching.
+
+> **Agreed on 27 December 2026, not built yet.** What the program does today is at the end of this section, with why it is
+> being replaced.
 
 | | |
 |---|---|
 | **Takes** | `sync [path]`. Always does whole shoot days |
-| **Saves** | `pairs` rows, only where the answer changed |
-| **Never changes** | a pair a person or an agent gave with `pair` |
-| **Fails per file if** | its sound cannot be read, or decodes to the wrong length |
+| **Saves** | `placements`, `day_devices` and `pairs` rows, only where the answer changed |
+| **Never changes** | anything a person or an agent said with `pair`. The layout has to fit around it |
+| **Fails per file if** | its sound cannot be read, or decodes to the wrong length. It can still be placed by its clock |
 
-**The sound itself comes first.** Every clip's own sound is compared with every sound file of the same day, and the shift
-where they fit best is found. This replaces the earlier decision to start from the clap. Matching the sound works for
-soft sticks, missing slates and lavs that have no clock, and it does not depend on a model. Slates, claps and clocks then
-check it, and take over where it cannot say.
+#### The day
 
-1. **Compare** each pair of files by phase correlation, which lines up detail and ignores loudness. Results are kept in
-   `work/sync/`, so a second run takes seconds.
-2. **Learn each recorder's exact clock** from the matches that are beyond doubt.
-3. **Accept a match** if it stands out clearly from the next best one. One that agrees with the exact clock needs to stand
-   out less, and one that disagrees is refused.
-4. **Keep one place in time for each file:** a recorder cannot be in two places at once, and tracks of one recording
-   move together. Lavs are also placed through the recorder that heard them.
-5. **Fill in** from the slates, then the clocks. A pair known only from clocks has no exact offset, just `about_s`.
+The day is worked out as a whole. Files are never matched one pair at a time.
 
-`offset_s` is how far into the clip the sound starts. It is negative if the sound started first. *Made up:*
+| Word | Meaning |
+|---|---|
+| **Device** | one row of the day: a camera, a recorder or a lav, with the kind of clock it has |
+| **Recording** | one press of record. Tracks saved as separate files (`_Tr1`, `_Tr2`) are one recording |
+| **Shift** | what to add to a device's own clock to get the time of day |
+| **Mark** | a slate or a clap at a moment inside a recording |
+| **Window** | the earliest and latest a recording can have started |
+| **Take** | a stretch of the day. For each take, every device is **on**, **off** or **unknown** |
 
-```json
-{"clear_of_next": 7.9, "height": 74.5, "clock_apart_s": -0.9, "same_slate": true, "clap_apart_s": 0.002, "confidence": 0.99}
+**Picture each device as a strip of paper** with its recordings marked on it. The device's own clock fixes the gaps
+between them. Whole strips slide until they line up.
+
+One rule covers every device: *place in the day = own clock + shift*. The kind of clock only decides how the shift may change
+from one recording to the next.
+
+| Clock | Where it comes from | How the shift may change |
+|---|---|---|
+| Time of day | timecode, a recorder's start time, or the file's date | stays the same. Saying that someone changed the clock is allowed, but costs points |
+| Runs only while recording | timecode where clips start exactly as the last one ends | only grows: some unknown time passes between recordings |
+| File numbers only | the lengths of the earlier files, added up | the same as above |
+| Nothing | | each file alone, by its slate only |
+
+**A lav's clock is its file's date.** These lavs write no time inside the file, but the date the file was last modified is the moment
+the recording stopped, so it started that many seconds earlier. Careless copying destroys these dates, so:
+
+- `scan` saves the date the first time it sees a file, before anything can change it.
+- Dates that make one device record two things at once, or that break its file order, are not believed.
+
+**Never broken:** a device makes one recording at a time, its recordings stay in the order of their file numbers, and tracks of one
+recording move together.
+
+#### Steps
+
+1. **Read each clock** and decide its kind. A few impossible times are set aside; if there are many, that clock is not used.
+2. **Choose a reference:** the best time-of-day clock, a camera if possible.
+3. **Find each device's shift.** Every pair of matching slates votes for a shift, and so does every pair of starts. Votes within
+   8 seconds count together, once per recording. The best few shifts go on to the next step.
+4. **Choose the best arrangement of the whole device.** Each recording has a few possible places, with points for how well each fits. A
+   dynamic programme finds the best path through them in shooting order. It may leave recordings out, or pay for a changed clock.
+   One misread slate is then outvoted by the rest of the device.
+5. **Do steps 3 and 4 twice,** so that the first devices gain from what the later ones showed.
+6. **Give every recording a window.** One with no place must have started between its neighbours.
+7. **Listen,** as below. Sound never changes the order.
+8. **Ask for a second witness.** A recording not placed by a clock needs two that agree: slate seen, slate heard, start and end
+   both fit, another device, or a very clear fit of the sound. Otherwise it is flagged.
+
+```
+best_path(places):                       # each is (recording, start, points), in shooting order
+  a may come before b if the clock rule holds; a changed clock costs 10 points
+  best[b] = points[b] + max(0, best[a] − cost)
+  read the path back from the highest best
+  lead = this arrangement − the best one that puts this recording somewhere else
 ```
 
-**Reports as unsettled:** pairs with a doubt, such as different slates or a clap that lands elsewhere; clips with no sound
-file.
+| Evidence | Points |
+|---|---|
+| Same scene and take, within 6 s | +4 |
+| Same scene number and take, another letter | +2.5 |
+| Same take, and a scene that is nearly the same | +1.5 |
+| Clearly another slate at that moment | −1.5 to −2 |
+| The recorder's own label agrees. Labels go stale | at most +2 |
+| Sound starts between 14 s before the camera and 4 s after | +0.7 |
+| Both stop within 8 s | +0.5 |
 
-**Limits:** it needs camera sound, and variable frame rate is refused.
+Points are set by hand, and are not chances. **A lead in points is never shown as a percentage** until it has been checked on another
+film.
+
+#### Listening
+
+The clocks are good to a few seconds, and they drift or get reset. Sound does the rest, **always inside a recording's window and never
+past its neighbours**.
+
+- **Lining up.** Each recording is lined up with its clip on its own, not only the device as a whole, because a clock can slip
+  between takes. Start at the slate: the clap, and the sound around it. Without a slate, use the whole stretch they share.
+- **The fit has to hold.** Compare the stretch in pieces of about 16 seconds. A real match lines up in most of them. The
+  wrong ones we looked at did not, however good their single score for the whole file. If it does not hold, the clock's
+  place stays and is marked as good to a few seconds only.
+- **Drift.** If the pieces agree but slide steadily, by more than a frame from start to end, the clocks run at different speeds. Say so. Line up
+  at the slate, or in the middle if there is none. Do not stretch the sound.
+- **Filling a gap.** A recording with no other evidence may be placed by sound alone, if there is a clear match inside its window. The
+  same best path keeps the order. It is always marked for a person to check.
+- **Doubt.** If the sound clearly fits somewhere outside the window, say so and move nothing.
+
+#### What is saved
+
+This takes the database to version 3. The upgrade only adds.
+
+```sql
+ALTER TABLE locations ADD COLUMN modified_at TEXT;   -- the file's own date when it was first seen there
+
+CREATE TABLE placements (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  day         TEXT NOT NULL,
+  file_id     TEXT NOT NULL REFERENCES files(id),
+  start_s     REAL,              -- on the day's timeline; NULL = unknown
+  earliest_s  REAL,              -- the window; NULL = no limit
+  latest_s    REAL,
+  source      TEXT NOT NULL,     -- clock, slate, sound
+  value       TEXT NOT NULL,     -- JSON: the evidence, the lead in points, what is in doubt
+  created_at  TEXT NOT NULL
+);
+```
+
+- `day_devices` holds each device's kind of clock and its shift, or several shifts with the file where each begins. `sync`
+  takes over working these out from `days`, which keeps finding the devices.
+- `pairs` is worked out from the layout: a sound file and a clip that share at least half of the shorter one. A sound file that ran
+  through two clips goes with both. `takes` and `export` keep reading `pairs`.
+- **Off is an answer.** It is given only when the device's clock is trusted and none of its unplaced recordings could be there. Otherwise it
+  is unknown. No sound is better than the wrong sound.
+
+#### When a person is asked
+
+Ask one question about the device, not one per file: *"LAV 1's clock seems to have changed after 00411. Right?"*
+
+| About | When |
+|---|---|
+| A whole day | no device has a time-of-day clock; or several devices jump by the same amount together, which means the reference changed |
+| A device | its best shift is weak or close to the next best; it cannot be tied to the day; or over a third of its recordings are unplaced or flagged |
+| A recording | only one witness; placed by sound alone; another slate at that moment; its own time is impossible; it lies near a changed clock; three or more in a row have nothing to support them; or the sound clearly fits elsewhere |
+
+#### Seeing the day
+
+`sync` also writes one page per day to `out/`: a row for each device, every recording in its place, its slate and what is in doubt. Below
+it is a table of each clip and what every device was doing. This is how a person checks a day.
+
+#### What a trial showed
+
+A prototype ran on the ten development days. The hand-made syncs were used only for scoring.
+
+| Pairs right, of 566, without sound | As shot | 30% of slates wrong | File dates lost | Timecode only while recording |
+|---|---|---|---|---|
+| Line up start times | 539 | 539 | 343 | 0 |
+| Greedy: strongest match first | 547 | 369 | 475 | 423 |
+| Springs between recordings, relaxed together | 530 | 508 | 416 | 347 |
+| **Best arrangement** | **561** | **550** | **482** | **504** |
+
+- With sound it finds 562, among them all 195 lav pairs, with 557 within 2 seconds of the hand sync.
+- It adds 7 pairs that the key does not have on clips the key knows. In 6 the sound really was running during that clip too. The seventh
+  looks like a mistake in the key.
+- Two syncs in the key look wrong, both on round 2 day 22: `62A_002` sits on top of `62A_001`, and `79A_002` is on take 1 where the
+  slate says take 2. **To check in Premiere.**
+- On a normal day, lining up start times does as well. The best path earns its place on bad days.
+
+**Known weak spots.** One wrong file date can pass unnoticed (about 2% of pairs, in a test that broke one file on every device).
+So can some pairs when timecode only runs while recording *and* many slates are wrong (about 2%). Another 64 pairs are not in the key, and for 12 of
+them neither slate nor sound agrees.
+
+**Not tested:** real footage from several cameras, a second film, and whether "off" is right. Lining up in pieces was tried on seven pairs only.
+
+The method borrows from matching GPS points to roads: a few candidates for each point, then the best whole route. The prototype, the
+sources and all results are in `~/secondsticks-dev/layout/`, with `proposal.md` as the place to start.
+
+#### Order of building
+
+Each step is scored before the next, on right, missed, **wrong and added** pairs.
+
+1. Save file dates in `scan`. Files already scanned get theirs when `scan` next sees them.
+2. The layout itself, steps 1–6, as pure functions, with `placements`. Check that it gives the prototype's results.
+3. `pairs`, `takes` and `export` from the layout. The old matching goes.
+4. Listening, in pieces and inside the window.
+5. The questions for a person, and the stress tests as automated tests on generated days.
+6. The page for each day.
+
+#### What the program does today
+
+It compares every clip's sound with every sound file of the day, and takes the best fits one pair at a time. Slates and clocks only
+check it. **It put 26 of 202 lav pairs on the wrong take**, most with 90% confidence or more, because:
+
+- one score for a whole file can be high by accident;
+- lavs were wrongly thought to have no clock, so nothing ruled out the impossible;
+- the first scoring counted what was missed, not what was wrongly added.
+
+Until the new version is built, do not trust its lavs.
 
 ### 5.15 `pair`
 
@@ -1374,7 +1533,7 @@ offsets as the first survey; a few verdicts differ.
 |---|---|
 | **Slates** | is each clip's scene and take right, by sound, by picture, and together? |
 | **Offsets by day** | is each recorder's clock offset within a few seconds of what its synced takes show? |
-| **Matching** | are the right files grouped? Count both missed and wrong files |
+| **Matching** | are the right files grouped? Count missed files, wrong ones, and ones added that the key does not have |
 | **Sync** | how many are within 2 frames? |
 | **Honesty** | of the ones that are wrong, how many were reported as unsettled? |
 
@@ -1390,7 +1549,7 @@ worse on another film.
 | Slate read from the recorder's sound | 267 right, 47 different, 17 unread |
 | Clap heard | 374 of 414 within 2 frames |
 | Closing frame seen | 343 of 374 within 2 frames |
-| Sync | 519 of 551 confirmed pairs within 85 ms, half of them within 16 ms; 2 just outside (85–92 ms); 3 paired but not lined up; 27 missed; no wrong pair among them |
+| Sync | 519 of 551 confirmed pairs within 85 ms, half of them within 16 ms; 2 just outside (85–92 ms); 3 paired but not lined up; 27 missed. This counted only pairs in the key; it also put 26 lav pairs on the wrong take (§5.14) |
 | Takes | 285 of 325 have the right scene and take. 34 of the 40 others are reported as in doubt |
 | Takes not in doubt | 234 right, 6 different, mostly naming |
 
@@ -1482,7 +1641,8 @@ This needs a person at Premiere. Record the answers here.
 4. On proxies: `days`, `transcribe` (choose the model, §6.5), `slate find`, `slate read`, `describe`.
    Score slates and offsets.
 5. Design and build matching and sync, scored against the key.
-6. Run everything on all 32 days from the editing drive.
+6. Build the day layout, in the order given in §5.14.
+7. Run everything on all 32 days from the editing drive.
 
 ---
 
@@ -1533,14 +1693,14 @@ downstream operates on segments.
 
 ## 9. Matching
 
-> **Built as `sync` (§5.14) and `takes` (§5.16).** Not built: §9.1, §9.2, §9.3 and §9.6.
+> **Now `sync` (§5.14) and `takes` (§5.16).** Matching by order (§9.2) is part of the new `sync`. Not built: §9.1, §9.3 and §9.6.
 
 Deciding which files belong to the same take. The original direction:
 
 1. Pair files that overlap in time, using the clock offsets from `days` (§5.3). One long recording can pair with
    several clips.
 2. Check each pair with slates. Agreement is accepted, disagreement is flagged.
-3. Place devices with no clock, such as the lavs, by slate, file order, length and dialogue.
+3. Place devices with no clock by slate, file order, length and dialogue.
 4. Ask a person about the rest.
 
 Results relate several files to each other, so they need their own table, not annotations.
@@ -1595,7 +1755,7 @@ two camera clips flags both.
 
 ### 9.5 Sync
 
-> **Built the other way round** (§5.14): the sound is matched first, and the clap checks it.
+> **Replaced by §5.14:** clocks and slates lay out the day, then the clap and the sound line up each take.
 
 ```
 offset_seconds = clap position in the camera file − clap position in the sound file

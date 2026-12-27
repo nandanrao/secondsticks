@@ -45,7 +45,7 @@ None ever changes, moves or renames a media file. In the usual order; `$` costs 
 | `slate find [path]` `$` | Finds where every slate is, by sound and by picture (`--by` for one). Sends transcripts and small pictures |
 | `slate read [path]` `$` | Reads each slate found, and finds the moment it claps. Needs the originals or proxies connected |
 | `describe [path]` `$` | A short description of each camera clip |
-| `sync [path]` | Matches every clip with its sound files and lines them up, by comparing the sound |
+| `sync [path]` | Matches every clip with its sound files and lines them up, by comparing the sound. **It is being replaced (plan §5.14): it puts some lavs on the wrong take, so check them** |
 | `pair <clip> <sound>` | Your own word on that: `--offset` seconds into the clip where the sound starts, or `--not`. `sync` never changes it |
 | `takes [path]` | Every take, with its scene, number and sound, and what is in doubt and why |
 | `export [path]` | Writes `out/dailies.xml` for Premiere, `out/metadata.csv` for Resolve and `out/manifest.json`. Takes in doubt go in a `_REVIEW` bin. `--path-prefix` is where the media is on the editing computer |

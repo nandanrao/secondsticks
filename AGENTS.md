@@ -25,6 +25,7 @@ achieves.
 - **Fully idempotent.** Re-runs skip completed work, and write no rows when nothing changed.
 - **The fingerprint is the identity.** A file's ID is the BLAKE3 hash of its contents. Filenames
   can change and can repeat across cards; use them only where an NLE requires it.
+- **Count what was wrongly added, not only what was missed,** whenever matching is scored.
 - **Confidence scores must be honest.** Their entire purpose is telling the editor which 15%
   to look at. Never inflate a score to make a run look clean.
 - **Verify ffmpeg output duration against probed input duration.** ffmpeg can exit 0 having
@@ -122,8 +123,10 @@ crate.
 
 The plan settled these deliberately; re-deriving them wastes a session:
 
-- **Sync comes from matching the sound itself.** Claps, slates and clocks check it and fill the gaps
-  (plan §5.14). Changed on 26 December 2026, after it lined up 519 of 551 known pairs.
+- **Sync lays out the whole day first** (plan §5.14, agreed 27 December 2026, not built yet). Clocks and slates place
+  each device as a whole, in the order it recorded. Sound then lines up each recording inside its window. It never
+  changes the order, and files are never matched pair by pair. The code in `sync/` still does the older matching.
+- **A lav's file date is its clock:** the moment the recording stopped. Never lose it.
 - **Transcribe whole files, every device, including camera scratch.** No head-only
   optimization — cost is a few dollars per 100 takes, and full transcripts are what §9.1 word-timing
   matching runs on.
