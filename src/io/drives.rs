@@ -24,6 +24,18 @@ impl MountedDrive {
     pub fn absolute(&self, path: &DrivePath) -> PathBuf {
         self.mount.join(path.as_str())
     }
+
+    /// Fails if this drive is no longer the one at its mount point. Quick enough to ask before every
+    /// save: if a drive is pulled out, what is read there next must not be recorded as its own.
+    pub fn check_still_here(&self) -> Result<()> {
+        ensure!(
+            volume_uuid(&self.mount).is_ok_and(|id| id == self.drive.id),
+            "{} is no longer at {}; plug it in again and repeat the command",
+            self.drive.label,
+            self.mount.display()
+        );
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -194,6 +206,59 @@ fn parse_volume(v: &Value, mount: PathBuf) -> Result<Volume> {
     })
 }
 
+/// The UUID of the volume mounted at exactly this path, straight from the file system.
+fn volume_uuid(mount: &Path) -> Result<DriveId> {
+    #[repr(C, packed(4))]
+    struct Reply {
+        length: u32,
+        uuid: [u8; 16],
+    }
+    ensure!(
+        statfs(mount)?.mount == mount,
+        "nothing is mounted at {}",
+        mount.display()
+    );
+    let c_path = CString::new(mount.as_os_str().as_bytes())?;
+    // SAFETY: `attrlist` is plain data, for which all zeroes is a valid value.
+    let mut wanted: libc::attrlist = unsafe { std::mem::zeroed() };
+    wanted.bitmapcount = libc::ATTR_BIT_MAP_COUNT;
+    wanted.volattr = libc::ATTR_VOL_INFO | libc::ATTR_VOL_UUID;
+    let mut reply = Reply {
+        length: 0,
+        uuid: [0; 16],
+    };
+    // SAFETY: the path is NUL-terminated, and the kernel writes at most the size given into
+    // `reply`, whose layout is what it returns for this one attribute.
+    let code = unsafe {
+        libc::getattrlist(
+            c_path.as_ptr(),
+            std::ptr::addr_of_mut!(wanted).cast(),
+            std::ptr::addr_of_mut!(reply).cast(),
+            std::mem::size_of::<Reply>(),
+            0,
+        )
+    };
+    if code != 0 {
+        return Err(std::io::Error::last_os_error())
+            .with_context(|| format!("reading the UUID of {}", mount.display()));
+    }
+    let length = reply.length as usize;
+    ensure!(
+        length == std::mem::size_of::<Reply>(),
+        "{} gives no UUID",
+        mount.display()
+    );
+    let hex: String = reply.uuid.iter().map(|b| format!("{b:02x}")).collect();
+    let parts = [
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..],
+    ];
+    DriveId::new(&parts.join("-"))
+}
+
 struct Mount {
     mount: PathBuf,
     filesystem: String,
@@ -347,10 +412,37 @@ mod tests {
     }
 
     #[test]
+    fn another_volume_at_the_mount_point_is_noticed() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = statfs(dir.path()).unwrap().mount;
+        let here = MountedDrive {
+            mount: real.clone(),
+            drive: Drive {
+                id: volume_uuid(&real).unwrap(),
+                ..mounted(A, "Mac", "").drive
+            },
+        };
+        here.check_still_here().unwrap();
+        let swapped = mounted(A, "Other", real.to_str().unwrap());
+        assert!(swapped.check_still_here().is_err());
+        let unplugged = MountedDrive {
+            mount: dir.path().to_path_buf(),
+            ..here
+        };
+        assert!(
+            unplugged.check_still_here().is_err(),
+            "a folder left behind"
+        );
+    }
+
+    #[test]
     #[ignore = "reads this Mac's real drives; run by hand"]
     fn print_mounted_drives() {
         let drives = MountedDrives::list().unwrap();
         println!("{drives:#?}");
+        for d in &drives.drives {
+            d.check_still_here().unwrap();
+        }
         for path in [
             "/Volumes/BF_1",
             "/Volumes/Bad Feminist Backup",

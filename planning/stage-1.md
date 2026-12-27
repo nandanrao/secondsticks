@@ -26,8 +26,8 @@ No models, no cost.
    - Day numbers repeat between the two rounds, so name the day folders with both: `R2 DAY 20/CAMERA/A027/…` and `R2 DAY 20/SOUND/…`.
 2. **Database** (§3): the tables, views and indexes, foreign keys on, one writer at a time.
 3. **`init`** (§5.1), including checking the settings file.
-4. **`scan`** (§5.2). Replaces the existing `scan`; reuse its ffprobe and folder-walking code where it fits. Includes linking existing
-   proxies (§5.4) and `proxies_as_originals` (§6.4).
+4. **`scan`** (§5.2). Replaces the existing `scan`; reuse its ffprobe and folder-walking code where it fits. Probing, linking existing
+   proxies (§5.4) and `proxies_as_originals` (§6.4) are a later step over the cataloged files.
 5. **`show`** (§5.10), **`annotate`** (§5.11), **`undo`** (§5.12).
 6. **`check`** (§5.9), with only the checks listed under `scan`.
 7. **`days`** (§5.3), and its checks.

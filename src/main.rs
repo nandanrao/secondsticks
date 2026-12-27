@@ -4,9 +4,10 @@ mod emit;
 mod fixture;
 mod io;
 
+use crate::core::drive::DriveRole;
 use crate::core::model::Manifest;
 use crate::core::run::RunTime;
-use crate::io::ffprobe::{self, Kind, Probe};
+use crate::io::ffprobe::{self, Probe};
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
 use std::path::{Path, PathBuf};
@@ -38,8 +39,35 @@ enum Cmd {
         json: bool,
     },
 
-    /// Inventory + VFR gate. No API calls, no cost.
-    Scan { folder: PathBuf },
+    /// Catalog the video and audio on a drive, or in a folder of one. Only reads from it.
+    Scan {
+        folder: PathBuf,
+        /// Fingerprint files again even if their path and size have not changed.
+        #[arg(long)]
+        redo: bool,
+        /// Show what would be read, and save nothing.
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// List known drives, or say what one is for.
+    Drives {
+        #[command(subcommand)]
+        action: Option<DrivesAction>,
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Show which files are backed up. Works with the drives unplugged.
+    Copies {
+        /// List the folders with files that are on main drives only. With --json, the files too.
+        #[arg(long)]
+        gaps: bool,
+        #[arg(long)]
+        json: bool,
+    },
 
     /// Format test harness: probe real media, invent plausible labels, write manifest.json.
     Fixture {
@@ -74,10 +102,24 @@ enum Cmd {
     },
 }
 
-/// Exit code 2 means the command could not run (plan §2.2).
+#[derive(Subcommand)]
+enum DrivesAction {
+    /// Say what a drive is for.
+    Role {
+        /// Its name, or its UUID if several drives have that name.
+        drive: String,
+        /// main, backup or retired
+        #[arg(value_parser = DriveRole::parse)]
+        role: DriveRole,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+/// Exit code 1 means that some files failed, and 2 that the command could not run (plan §2.2).
 fn main() -> ExitCode {
     match run(Cli::parse().cmd) {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(code) => code,
         Err(e) => {
             eprintln!("Error: {e:#}");
             ExitCode::from(2)
@@ -85,13 +127,28 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(cmd: Cmd) -> Result<()> {
+fn run(cmd: Cmd) -> Result<ExitCode> {
+    let here = std::env::current_dir()?;
     match cmd {
-        Cmd::Init { json } => cli::init::run(&std::env::current_dir()?, json),
-        Cmd::Undo { run, dry_run, json } => {
-            cli::undo::run(&std::env::current_dir()?, run, dry_run, json)
-        }
-        Cmd::Scan { folder } => scan(&folder),
+        Cmd::Init { json } => cli::init::run(&here, json),
+        Cmd::Undo { run, dry_run, json } => cli::undo::run(&here, run, dry_run, json),
+        Cmd::Scan {
+            folder,
+            redo,
+            dry_run,
+            json,
+        } => return cli::scan::run(&here, &folder, cli::scan::Options { redo, dry_run }, json),
+        Cmd::Drives { action: None, json } => cli::drives::list(&here, json),
+        Cmd::Drives {
+            action:
+                Some(DrivesAction::Role {
+                    drive,
+                    role,
+                    json: also,
+                }),
+            json,
+        } => cli::drives::set_role(&here, &drive, role, json || also),
+        Cmd::Copies { gaps, json } => cli::copies::run(&here, gaps, json),
         Cmd::Fixture { folder, script } => build_fixture(&folder, script.as_deref()),
         Cmd::Emit {
             folder,
@@ -119,7 +176,8 @@ fn run(cmd: Cmd) -> Result<()> {
                 },
             )
         }
-    }
+    }?;
+    Ok(ExitCode::SUCCESS)
 }
 
 fn default_project_name(folder: &Path) -> String {
@@ -165,26 +223,6 @@ fn inventory(folder: &Path) -> Result<Vec<Probe>> {
     }
 
     Ok(probes)
-}
-
-fn scan(folder: &Path) -> Result<()> {
-    let probes = inventory(folder)?;
-    let cams = probes.iter().filter(|p| p.kind == Kind::Camera).count();
-    let auds = probes.iter().filter(|p| p.kind == Kind::Audio).count();
-    println!("{} camera clip(s), {} audio file(s)", cams, auds);
-    for p in &probes {
-        match p.kind {
-            Kind::Camera => println!(
-                "  CAM  {:<40} {:>8.2}s  {}x{}  {}",
-                p.filename, p.duration, p.width, p.height, p.fps
-            ),
-            Kind::Audio => println!(
-                "  AUD  {:<40} {:>8.2}s  {} ch @ {} Hz",
-                p.filename, p.duration, p.channels, p.sample_rate
-            ),
-        }
-    }
-    Ok(())
 }
 
 fn build_fixture(folder: &Path, script: Option<&Path>) -> Result<()> {

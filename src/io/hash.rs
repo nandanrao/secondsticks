@@ -12,23 +12,33 @@ use std::path::Path;
 
 const BUFFER: usize = 1024 * 1024;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Fingerprinted {
+    pub file: FileRecord,
+    pub bytes_read: u64,
+}
+
 /// The file's ID and size. Reads about 640 KB, or all of a small or mostly blank file.
-pub fn quick_fingerprint(path: &Path) -> Result<FileRecord> {
+pub fn quick_fingerprint(path: &Path) -> Result<Fingerprinted> {
     read_unchanged(path, |file, size| {
-        let id = match read_plan(size) {
-            ReadPlan::Whole => fingerprint_whole(file, size)?,
+        let (id, bytes_read) = match read_plan(size) {
+            ReadPlan::Whole => (fingerprint_whole(file, size)?, size),
             ReadPlan::Sampled(offsets) => {
                 let mut chunks = offsets.map(|_| vec![0; CHUNK]);
                 for (chunk, offset) in chunks.iter_mut().zip(offsets) {
                     file.read_exact_at(chunk, offset)?;
                 }
+                let sampled = (offsets.len() * CHUNK) as u64;
                 match fingerprint_samples(size, &chunks) {
-                    Some(id) => id,
-                    None => fingerprint_whole(file, size)?,
+                    Some(id) => (id, sampled),
+                    None => (fingerprint_whole(file, size)?, sampled + size),
                 }
             }
         };
-        Ok(FileRecord { id, size })
+        Ok(Fingerprinted {
+            file: FileRecord { id, size },
+            bytes_read,
+        })
     })
 }
 
@@ -127,7 +137,7 @@ mod tests {
     }
 
     fn id_of(bytes: &[u8]) -> String {
-        let record = quick_fingerprint(write(bytes).path()).unwrap();
+        let record = quick_fingerprint(write(bytes).path()).unwrap().file;
         assert_eq!(record.size, bytes.len() as u64);
         record.id.to_string()
     }

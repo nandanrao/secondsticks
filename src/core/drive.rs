@@ -1,6 +1,7 @@
 //! Drives and places on them (plan §3.7). A place is always relative to its drive, because where a
 //! drive is mounted can change each time it is plugged in.
 
+use crate::core::run::RunTime;
 use anyhow::{bail, Context, Result};
 use std::fmt;
 use std::path::Path;
@@ -70,6 +71,81 @@ impl DriveRole {
     }
 }
 
+/// A drive with what is known about it, plugged in or not.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KnownDrive {
+    pub drive: Drive,
+    pub role: Option<DriveRole>,
+    /// When the newest completed scan of the whole drive started.
+    pub last_full_scan: Option<RunTime>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Scan {
+    pub drive: DriveId,
+    pub folder: DriveFolder,
+    pub started: RunTime,
+    pub finished: RunTime,
+    pub completed: bool,
+}
+
+/// How far the scans of a drive can be relied on to have seen everything on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Coverage {
+    /// When the newest completed scan of the whole drive started.
+    pub last_full: Option<RunTime>,
+    /// A scan since then could not finish, and nothing has completed it.
+    pub unfinished_since: bool,
+}
+
+impl Coverage {
+    pub fn is_complete(&self) -> bool {
+        self.last_full.is_some() && !self.unfinished_since
+    }
+}
+
+pub fn coverage(drive: &DriveId, scans: &[Scan]) -> Coverage {
+    let own = || scans.iter().filter(|s| s.drive == *drive);
+    let last_full = own()
+        .filter(|s| s.completed && s.folder.is_whole_drive())
+        .map(|s| s.started)
+        .max();
+    let unfinished_since = own()
+        .filter(|s| !s.completed && Some(s.started) > last_full)
+        .any(|stopped| {
+            !own().any(|s| {
+                s.completed && s.started > stopped.started && s.folder.covers(&stopped.folder)
+            })
+        });
+    Coverage {
+        last_full,
+        unfinished_since,
+    }
+}
+
+/// The drive a person means by a name or a UUID. A name that several drives have is refused.
+pub fn find_drive<'a>(drives: &'a [KnownDrive], text: &str) -> Result<&'a KnownDrive> {
+    if let Some(known) = DriveId::new(text)
+        .ok()
+        .and_then(|id| drives.iter().find(|d| d.drive.id == id))
+    {
+        return Ok(known);
+    }
+    let named: Vec<&KnownDrive> = drives.iter().filter(|d| d.drive.label == text).collect();
+    match named[..] {
+        [one] => Ok(one),
+        [] => bail!("no known drive is called {text:?}; `secondsticks drives` lists them, and scanning a drive adds it"),
+        _ => {
+            let ids: Vec<&str> = named.iter().map(|d| d.drive.id.as_str()).collect();
+            bail!(
+                "{} drives are called {text:?}; give the UUID instead:\n  {}",
+                named.len(),
+                ids.join("\n  ")
+            )
+        }
+    }
+}
+
 /// A file's path from the top of its drive, byte for byte as the drive reports it.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct DrivePath(String);
@@ -89,6 +165,11 @@ impl DrivePath {
 
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+
+    /// The folder the file is in, empty at the top of the drive.
+    pub fn folder(&self) -> &str {
+        self.0.rsplit_once('/').map_or("", |(folder, _)| folder)
     }
 }
 
@@ -118,10 +199,22 @@ impl DriveFolder {
         &self.0
     }
 
+    pub fn is_whole_drive(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Whether everything in `other` is also in this folder.
+    pub fn covers(&self, other: &Self) -> bool {
+        self == other || self.holds(&other.0)
+    }
+
     pub fn contains(&self, path: &DrivePath) -> bool {
+        self.holds(&path.0)
+    }
+
+    fn holds(&self, path: &str) -> bool {
         self.0.is_empty()
             || path
-                .0
                 .strip_prefix(&self.0)
                 .is_some_and(|rest| rest.starts_with('/'))
     }
@@ -180,5 +273,57 @@ mod tests {
         assert!(!day_2.contains(&next_day));
         assert!(!day_2.contains(&DrivePath::new("DAY 2").unwrap()));
         assert!(DriveFolder::new("").unwrap().contains(&next_day));
+    }
+
+    fn known(n: u8, label: &str) -> KnownDrive {
+        KnownDrive {
+            drive: Drive {
+                id: DriveId::new(&format!("00000000-0000-0000-0000-0000000000{n:02}")).unwrap(),
+                label: label.into(),
+                filesystem: "apfs".into(),
+                capacity: 1,
+            },
+            role: None,
+            last_full_scan: None,
+        }
+    }
+
+    #[test]
+    fn a_drive_is_found_by_uuid_or_by_a_name_only_it_has() {
+        let drives = [known(1, "BF_1"), known(2, "BF_1"), known(3, "Backup")];
+        assert_eq!(find_drive(&drives, "Backup").unwrap(), &drives[2]);
+        let uuid = drives[1].drive.id.as_str().to_lowercase();
+        assert_eq!(find_drive(&drives, &uuid).unwrap(), &drives[1]);
+        let error = find_drive(&drives, "BF_1").unwrap_err().to_string();
+        assert!(error.contains("2 drives") && error.contains(drives[0].drive.id.as_str()));
+        assert!(find_drive(&drives, "backup").is_err());
+    }
+
+    #[test]
+    fn coverage_is_lost_by_a_stopped_scan_until_one_completes_it() {
+        let drive = known(1, "").drive.id;
+        let scan = |ms, folder: &str, completed| Scan {
+            drive: drive.clone(),
+            folder: DriveFolder::new(folder).unwrap(),
+            started: RunTime::from_millis(ms).unwrap(),
+            finished: RunTime::from_millis(ms).unwrap(),
+            completed,
+        };
+        let state = |scans: &[Scan]| {
+            let c = coverage(&drive, scans);
+            (c.last_full.is_some(), c.is_complete())
+        };
+        assert_eq!(state(&[]), (false, false));
+        assert_eq!(state(&[scan(1, "DAY 1", true)]), (false, false));
+        assert_eq!(state(&[scan(1, "", false)]), (false, false));
+        let mut scans = vec![scan(1, "", false), scan(2, "", true)];
+        assert_eq!(state(&scans), (true, true));
+        scans.push(scan(3, "DAY 1/A", false));
+        assert_eq!(state(&scans), (true, false));
+        scans.push(scan(4, "DAY 10", true));
+        assert_eq!(state(&scans), (true, false));
+        scans.push(scan(5, "DAY 1", true));
+        assert_eq!(state(&scans), (true, true));
+        assert_eq!(coverage(&known(2, "").drive.id, &scans).last_full, None);
     }
 }

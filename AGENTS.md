@@ -55,7 +55,7 @@ system OpenBLAS, breaks static linking and cross-compilation).
 
 ```bash
 cargo build --release          # build
-cargo run -- scan <folder>     # catalog a folder; no API calls, no cost
+cargo run -- scan <folder>     # catalog a drive or folder; run inside a film's project folder
 cargo test                     # run tests
 cargo test <name>              # single test
 cargo clippy -- -D warnings    # lint
@@ -81,6 +81,10 @@ src/
 │   ├── location.rs   # which location rows a scan should add (§3.3)
 │   ├── hash.rs       # the quick fingerprint recipe (§3.2)
 │   ├── run.rs        # the timestamp every row of a run shares (§3.6)
+│   ├── media.rs      # which files are video or audio, by name (§5.2)
+│   ├── scan.rs       # what a scan must read, and counting what changed (§5.2)
+│   ├── copies.rs     # which files are backed up (§5.15)
+│   ├── text.rs       # sizes, counts and times as people read them
 │   ├── settings.rs   # secondsticks.yaml: shape, checks, template (§5.1)
 │   ├── transient.rs  # clap detection over &[f32] — envelope, candidate scoring (§5.13)
 │   ├── slate.rs      # grammar-constrained slate parsing, phonetic/homophone tables (§5.7)

@@ -16,6 +16,11 @@ impl RunTime {
         ))
     }
 
+    /// To the minute, for people.
+    pub fn to_minute(self) -> String {
+        format!("{} UTC", self.0.strftime("%Y-%m-%d %H:%M"))
+    }
+
     /// The time for a run starting `now`, always after the `last` one. Two runs in the same
     /// millisecond, or a computer clock that was set back, must not share a time or change order.
     pub fn after(now: Self, last: Option<Self>) -> Result<Self> {
@@ -53,6 +58,8 @@ mod tests {
         for text in ["2026-12-26T18:04:11.220Z", "2026-12-26T18:04:11.000Z"] {
             assert_eq!(text.parse::<RunTime>().unwrap().to_string(), text);
         }
+        let time: RunTime = "2026-12-26T18:04:11.220Z".parse().unwrap();
+        assert_eq!(time.to_minute(), "2026-12-26 18:04 UTC");
         for bad in [
             "",
             "2026-12-26",

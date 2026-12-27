@@ -3,7 +3,8 @@
 //! Reading needs only a `Store`. Writing goes through a `Run`, which holds the project's write lock
 //! and gives every row the same timestamp.
 
-use crate::core::drive::{Drive, DriveFolder, DriveId, DrivePath, DriveRole};
+use crate::core::copies::{Check, CheckMethod, Checked, CurrentCopy};
+use crate::core::drive::{Drive, DriveFolder, DriveId, DrivePath, DriveRole, KnownDrive, Scan};
 use crate::core::hash::FullHash;
 use crate::core::location::{
     changes_after_walk, FileId, FileRecord, Location, LocationChange, Presence, Walk,
@@ -37,75 +38,6 @@ const TABLES: [(&str, &str); 9] = [
     ("files", "created_at"),
     ("drives", "created_at"),
 ];
-
-/// A drive with what is known about it, plugged in or not.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct KnownDrive {
-    pub drive: Drive,
-    pub role: Option<DriveRole>,
-    /// When the newest completed scan of the whole drive started.
-    pub last_full_scan: Option<RunTime>,
-}
-
-/// A place a file is now.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CurrentCopy {
-    pub location: Location,
-    pub size: u64,
-    pub label: String,
-    pub role: Option<DriveRole>,
-    /// The newest check since the file appeared here.
-    pub checked: Option<Checked>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Checked {
-    pub hash: FullHash,
-    pub method: CheckMethod,
-    pub at: RunTime,
-}
-
-/// The full hash one copy had when it was read.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Check {
-    pub location: Location,
-    pub checked: Checked,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CheckMethod {
-    Verify,
-    CopySource,
-    CopyReadback,
-}
-
-impl CheckMethod {
-    const ALL: [Self; 3] = [Self::Verify, Self::CopySource, Self::CopyReadback];
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Verify => "verify",
-            Self::CopySource => "copy_source",
-            Self::CopyReadback => "copy_readback",
-        }
-    }
-
-    pub fn parse(text: &str) -> Result<Self> {
-        Self::ALL
-            .into_iter()
-            .find(|m| m.as_str() == text)
-            .with_context(|| format!("unknown check method `{text}`"))
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Scan {
-    pub drive: DriveId,
-    pub folder: DriveFolder,
-    pub started: RunTime,
-    pub finished: RunTime,
-    pub completed: bool,
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -234,7 +166,7 @@ impl Store {
         let lock = self.lock()?;
         let time = RunTime::after(now, self.last_run()?)?;
         Ok(Run {
-            conn: &mut self.conn,
+            store: self,
             time,
             _lock: lock,
         })
@@ -242,6 +174,21 @@ impl Store {
 
     pub fn file(&self, id: &FileId) -> Result<Option<FileRecord>> {
         file(&self.conn, id)
+    }
+
+    /// Every file ever cataloged, whether or not it is anywhere now.
+    pub fn files(&self) -> Result<Vec<FileRecord>> {
+        collect(
+            &self.conn,
+            "SELECT id, size FROM files ORDER BY id",
+            [],
+            |r| {
+                Ok(FileRecord {
+                    id: FileId::new(&r.get::<_, String>(0)?)?,
+                    size: u64::try_from(r.get::<_, i64>(1)?)?,
+                })
+            },
+        )
     }
 
     /// Every drive ever seen, plugged in or not, as it was last seen.
@@ -572,12 +519,17 @@ impl Store {
 
 /// One command's writing. Only one can exist at a time in a project.
 pub struct Run<'a> {
-    conn: &'a mut Connection,
+    store: &'a mut Store,
     time: RunTime,
     _lock: File,
 }
 
 impl Run<'_> {
+    /// For reading while writing: nothing can change between the two.
+    pub fn store(&self) -> &Store {
+        self.store
+    }
+
     pub fn time(&self) -> RunTime {
         self.time
     }
@@ -586,7 +538,7 @@ impl Run<'_> {
     /// so an interrupted run keeps the files it finished.
     pub fn save<T>(&mut self, write: impl FnOnce(&Writer) -> Result<T>) -> Result<T> {
         let writer = Writer {
-            tx: write_transaction(self.conn)?,
+            tx: write_transaction(&mut self.store.conn)?,
             time: self.time,
         };
         let result = write(&writer)?;

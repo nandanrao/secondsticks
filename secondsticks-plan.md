@@ -113,7 +113,10 @@ In the usual order. `$` means it calls a paid model.
 | Command | Needs | Saves |
 |---|---|---|
 | [`init`](#51-init) | an empty folder | database, settings |
-| [`scan`](#52-scan) | a media folder | files, drives, locations, the scan itself, `probe`, `scene_take` |
+| [`scan`](#52-scan) | a drive or a folder of one | files, the drive, locations, the scan itself |
+| [`drives`](#514-drives) | `scan` | nothing, or what a drive is for |
+| [`copies`](#515-copies) | `scan` of each drive, and their roles | nothing; says what is backed up |
+| [details](#later-details-of-each-file) (later) | `scan` | `probe`, `scene_take`, `proxy_of` |
 | [`days`](#53-days) | `scan`, folder pattern | `day_devices` rows |
 | [`proxy`](#54-proxy) | `scan` | proxy files, `proxy_of` |
 | [`transcribe`](#55-transcribe) `$` | `scan` | `transcript` |
@@ -617,26 +620,52 @@ proxies_as_originals: false      # true when the camera files are elsewhere (§6
 
 ### 5.2 `scan`
 
-Finds the video and audio in a folder, and records what each file is and where it is. Free.
+Finds the video and audio on a drive, or in a folder of one, and records what each file is and where it is. Free, and only
+reads from the drive.
 
 | | |
 |---|---|
-| **Takes** | `scan <folder>` |
-| **Saves** | `files`, the drive, `locations`, `scans`; annotations `probe`, `scene_take`, and `proxy_of` for existing proxies |
-| **Skips** | a file already known at that path with the same size |
-| **Fails if** | the folder, or any folder inside it, cannot be read. Otherwise its files would look missing |
+| **Takes** | `scan <folder> [--redo] [--dry-run]` |
+| **Saves** | `files`, the drive, `locations`, `scans` |
+| **Skips** | a file already known at that path with the same size, unless `--redo` |
+| **Fails if** | the folder cannot be read, its drive has no UUID, or the drive is pulled out |
 
 **What it does**
 
-1. Finds video and audio, ignoring everything else.
-2. Makes the quick fingerprint of each new file (§3.2).
-3. Records the drive and each new location, and marks files that are gone from inside this folder as missing. Files
-   elsewhere and on other drives are left alone, so an unplugged drive does not look like lost footage.
-4. Probes new files, and reads the scene, take and track names a recorder wrote.
-5. Links existing proxies (§5.4).
-6. Reports what is new, moved, copied, missing, unreadable or variable frame rate.
+1. Lists the video and audio, going by file extension alone, and counts everything else by extension, so an unknown
+   camera format shows up in the result.
+2. Makes the quick fingerprint of each new file (§3.2), one at a time in path order, which suits a spinning disk.
+3. Records the drive and each new location. Before every save it asks the file system whether the same drive is still
+   there.
+4. Marks files that are gone from inside this folder as missing. Files elsewhere and on other drives are left alone, so
+   an unplugged drive does not look like lost footage.
+5. Reports what is new, moved, copied, back again, missing or unreadable.
 
-Each file is saved as it finishes, so an interrupted scan carries on where it stopped.
+Each file is saved as it finishes, so an interrupted scan carries on where it stopped. Only one scan runs at a time in a
+project (§3.6).
+
+**What it leaves out**
+
+- `._` files, where macOS keeps details about another file, even when they are named like media.
+- The system's own folders at the top of a drive, including its trash: `.Trashes`, `.Spotlight-V100` and the like. A folder
+  somebody named `TRASH` is scanned.
+- Links, and folders where another drive is mounted. Both are reported.
+
+**When something cannot be read**
+
+| | What happens |
+|---|---|
+| A file | reported; what was known there stays; the scan is not complete |
+| A folder inside | reported; the rest is cataloged; **nothing** is marked missing, since a file that seems gone may be in there; the scan is not complete |
+
+**Known gap:** a file changed without changing size is not noticed, unless `--redo` is given. A changed or damaged file can
+also keep its ID; only a full hash shows it (§3.8).
+
+#### Later: details of each file
+
+**Not built, and no longer part of `scan`**, so that scanning a drive stays quick. A later step will run over the
+cataloged files whose drive is plugged in. It will save `probe`, `scene_take`, and `proxy_of` for existing proxies (§5.4), and report
+variable frame rate. Where this plan says that another command needs only `scan`, it needs this step too.
 
 **`probe`** — one per file. A few fields everything else relies on, plus all of ffprobe's output.
 *Real:*
@@ -672,9 +701,6 @@ This is evidence, not truth: `BADFEM_61A_001.WAV` says scene **24** inside.
 **`check` flags:** a file that cannot be probed; variable frame rate; a file with no current location.
 
 **When proxies stand in for originals**, see the setting in §6.4.
-
-**Known gap:** a file changed without changing size is not noticed. A `--verify` option could reread
-everything later. A changed or damaged file can also keep its ID; only a full hash shows it (§3.8).
 
 ### 5.3 `days`
 
@@ -1111,7 +1137,7 @@ Takes back everything one run saved. Free.
 $ secondsticks undo
 2026-12-26T19:12:40.118Z   slate_read     18 rows, 9 files
 2026-12-26T18:04:11.220Z   transcript      9 rows, 9 files
-2026-12-26T17:50:02.904Z   scan           27 files, 27 locations, 1 drive, 1 drive_detail, 1 scan, 27 probe, 8 scene_take
+2026-12-26T17:50:02.904Z   scan           27 files, 27 locations, 1 drive, 1 drive_detail, 1 scan
 ```
 
 - It copies the database file first.
@@ -1254,7 +1280,49 @@ Build it directly in Rust, like everything else, and tune it against the develop
 have it write its measurements to a file and plot those. Add frequency
 analysis only if it confuses claps with other sharp sounds.
 
----
+### 5.14 `drives`
+
+Lists the drives seen so far, plugged in or not, and says what each is for. Free.
+
+| | |
+|---|---|
+| **Takes** | `drives` to list them; `drives role <name or UUID> main\|backup\|retired` to set a role |
+| **Saves** | a role, only if it changed |
+| **Fails if** | no known drive has that name, or several do. It lists their UUIDs |
+
+- For each drive: name, role, whether it is plugged in, when the whole of it was last completely scanned, and how many files it
+  holds, counted by path.
+- A drive becomes known when it is scanned.
+
+### 5.15 `copies`
+
+Says which files are backed up. Free, saves nothing, and works with every drive unplugged.
+
+| | |
+|---|---|
+| **Takes** | `copies [--gaps]` |
+| **Prints** | files and bytes in each group below, the drives and their last full scans, and warnings |
+
+Every file is in exactly one group. Copies are counted **by drive, never by path**: two on one drive are lost together.
+
+| Group | Meaning |
+|---|---|
+| `verified` | on main and backup, and full hashes of a copy on each match (§3.8) |
+| `matched` | on main and backup, going by the quick fingerprint only |
+| `conflict` | on main and backup, but full hashes of the file have not all agreed |
+| `main_only` | on main drives only, even if on several of them |
+| `backup_only` | on backup drives only |
+| `no_role` | not on both, and on a drive with no role, which could be either |
+| `retired_only` | on retired drives only, which do not count as copies |
+| `nowhere` | cataloged once, but on no drive now |
+
+It also counts, across the groups, files with several copies on one drive, files whose full hashes disagree, and files by number of
+drives. It compares the size of all different files on main drives with what the backup drives can hold.
+
+- **`--gaps`** lists the main-only files by drive and folder. With `--json` it lists each file too.
+- **It only knows what scans saw.** "Not backed up" is said only when there is a backup drive and every one has been completely
+  scanned, with no unfinished scan since. Until then it says "not found on a backup so far".
+- It warns about every drive that was never completely scanned or has no role.
 
 ## 6. Development Space and Testing
 

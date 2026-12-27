@@ -1,0 +1,100 @@
+# secondsticks
+
+A catalog of everything shot on an independent film: what each file is, and which drives it is on. The design is in
+`secondsticks-plan.md`.
+
+It only ever **reads** from footage drives. Everything it learns goes in a project folder on your Mac.
+
+## Install
+
+You need macOS and Rust 1.80 or newer.
+
+```bash
+cargo install --path .
+```
+
+This puts `secondsticks` in `~/.cargo/bin`, which must be on your `PATH`. To build without installing, use
+`cargo build --release` and run `target/release/secondsticks`.
+
+## Start a film
+
+Make a folder for the film on the Mac, not on a footage drive, and run every command from inside it.
+
+```bash
+mkdir ~/Documents/MY_FILM && cd ~/Documents/MY_FILM
+secondsticks init
+```
+
+This makes `secondsticks.db`, which holds everything known, and `secondsticks.yaml`, the settings. **Back up the database.**
+
+## Scan the drives
+
+Plug drives in as they fit, in any order, and scan each one:
+
+```bash
+secondsticks scan "/Volumes/BF_1"
+```
+
+- It catalogs video and audio, and counts the other files it left out by extension. **Look through that list:** a camera format
+  it does not know would be there.
+- `--dry-run` shows what it would read, without saving.
+- It can be stopped at any time. Run it again and it carries on.
+- Scan the whole drive at least once. A scan of one folder is fine for an update.
+- Scan again after changing anything on a drive. Files that have not changed are not read again.
+
+Then say what each drive is for:
+
+```bash
+secondsticks drives                              # every drive seen so far
+secondsticks drives role "BF_1" main
+secondsticks drives role "Bad Feminist Backup" backup
+```
+
+Use `retired` for a drive that is lost, erased or no longer used, so that its files stop counting as copies. If two drives have the
+same name, give the UUID that `drives` shows.
+
+## See what is backed up
+
+The drives do not need to be plugged in.
+
+```bash
+secondsticks copies           # totals
+secondsticks copies --gaps    # folders with files that are on main drives only
+```
+
+| It says | It means |
+|---|---|
+| on main and backup, full hashes match | both copies were read in full and are the same |
+| on main and backup, quick fingerprints match | a copy is there, with the same size and samples, but was not read in full |
+| on main and backup, but FULL HASHES DISAGREE | one copy may be damaged; look at it before deleting anything |
+| on main only: NOT BACKED UP | every backup drive was completely scanned and it is not there |
+| on main, not found on a backup so far | the same, but a backup drive has not been completely scanned |
+| unclear: on a drive with no role | set the drive's role first |
+
+- Two copies on one drive count as one.
+- The answer is as old as the last scan of each drive, shown at the top. **Read the warnings at the end.**
+- Full hashes are not made by any command yet, so for now files are at best "quick fingerprints match".
+
+## Undo
+
+```bash
+secondsticks undo             # list what each run saved
+secondsticks undo <run>       # take one back
+```
+
+This changes only the database, and keeps a copy of it in `backups/` first.
+
+## For scripts
+
+Every command above takes `--json`. The exit code is 0 if all went well, 1 if some files could not be read, and 2 if the command
+could not run.
+
+## Working on the code
+
+```bash
+cargo test
+cargo clippy -- -D warnings
+cargo fmt
+```
+
+See `AGENTS.md` for the rules and the layout of the code.
