@@ -9,6 +9,7 @@ use crate::core::hash::FullHash;
 use crate::core::location::{
     changes_after_walk, FileId, FileRecord, Location, LocationChange, Presence, Walk,
 };
+use crate::core::media::TYPES_VERSION;
 use crate::core::run::RunTime;
 use anyhow::{bail, ensure, Context, Result};
 use rusqlite::types::ToSqlOutput;
@@ -17,6 +18,7 @@ use rusqlite::{
     TransactionBehavior,
 };
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
@@ -233,6 +235,23 @@ impl Store {
         )
     }
 
+    /// The path each file was last given in the log, on any drive, whether or not it is still there.
+    pub fn last_paths(&self) -> Result<BTreeMap<FileId, DrivePath>> {
+        let rows = collect(
+            &self.conn,
+            "SELECT file_id, path FROM locations
+             WHERE id IN (SELECT max(id) FROM locations GROUP BY file_id)",
+            [],
+            |r| {
+                Ok((
+                    FileId::new(&r.get::<_, String>(0)?)?,
+                    DrivePath::new(&r.get::<_, String>(1)?)?,
+                ))
+            },
+        )?;
+        Ok(rows.into_iter().collect())
+    }
+
     /// Every drive ever seen, plugged in or not, as it was last seen.
     pub fn drives(&self) -> Result<Vec<KnownDrive>> {
         collect(
@@ -319,7 +338,7 @@ impl Store {
     pub fn scans(&self) -> Result<Vec<Scan>> {
         collect(
             &self.conn,
-            "SELECT drive_id, folder, started_at, finished_at, completed FROM scans ORDER BY id",
+            "SELECT drive_id, folder, started_at, finished_at, completed, types FROM scans ORDER BY id",
             [],
             |r| {
                 Ok(Scan {
@@ -328,6 +347,7 @@ impl Store {
                     started: r.get::<_, String>(2)?.parse()?,
                     finished: r.get::<_, String>(3)?.parse()?,
                     completed: r.get(4)?,
+                    types: r.get(5)?,
                 })
             },
         )
@@ -659,14 +679,15 @@ impl Writer<'_> {
     ) -> Result<()> {
         self.tx
             .execute(
-                "INSERT INTO scans (drive_id, folder, started_at, finished_at, completed)
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                "INSERT INTO scans (drive_id, folder, started_at, finished_at, completed, types)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                 params![
                     drive.as_str(),
                     folder.as_str(),
                     self.time,
                     finished.max(self.time),
-                    completed
+                    completed,
+                    TYPES_VERSION
                 ],
             )
             .with_context(|| format!("saving the scan of drive {drive}"))?;

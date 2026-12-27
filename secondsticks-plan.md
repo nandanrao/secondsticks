@@ -228,7 +228,7 @@ change a folder that is already there.
 - comparing again finds it by its contents, and pairs it as if it still had its old name, so the job ends the same way
 
 **Checking.** Before a plan is run, it is checked against the free space, less a reserve, and against files and folders on the target
-that the catalog does not have, because `scan` keeps only video and audio.
+that the catalog does not have, because `scan` keeps only the types it knows (§5.2).
 
 ---
 
@@ -700,7 +700,7 @@ proxies_as_originals: false      # true when the camera files are elsewhere (§6
 
 ### 5.2 `scan`
 
-Finds the video and audio on a drive, or in a folder of one, and records what each file is and where it is. Free, and only
+Finds the footage and its companion files on a drive, or in a folder of one, and records what each file is and where it is. Free, and only
 reads from the drive.
 
 | | |
@@ -712,7 +712,7 @@ reads from the drive.
 
 **What it does**
 
-1. Lists the video and audio, going by file extension alone, and counts everything else by extension, so an unknown
+1. Lists files of the known types, going by file extension alone, and counts everything else by extension, so an unknown
    camera format shows up in the result.
 2. Makes the quick fingerprint of each new file (§3.2), one at a time in path order, which suits a spinning disk.
 3. Records the drive and each new location. Before every save it asks the file system whether the same drive is still
@@ -724,8 +724,24 @@ reads from the drive.
 Each file is saved as it finishes, so an interrupted scan carries on where it stopped. Only one scan runs at a time in a
 project (§3.6).
 
+**Known types** (`core/media.rs`)
+
+| Kind | Extensions |
+|---|---|
+| video | camera, delivery and proxy formats, such as `mxf`, `mp4`, `mov` |
+| audio | such as `wav`, `aif`, `mp3` |
+| companion | `xml`, `cpf`, `mif`, `hprj`, `mhl`, `txt`: what cameras and recorders write next to footage, and checksum lists |
+
+- **All are handled alike:** fingerprinted, cataloged, compared, copied and moved. The kind is only for showing them on separate lines,
+  and for later steps such as `probe` that need video or audio.
+- Companion files are often tiny and can have the same contents, so one file ID can have hundreds of places. Each place is tracked.
+- **A scan says nothing about types that were not on the list yet.** The list has a version, saved with each scan (`scans.types`).
+  When a type is added the version goes up, and a drive counts as completely scanned again only after a new scan. That
+  scan is quick, because known files are not read again. Until then `drives` and `copies` say what is missing.
+
 **What it leaves out**
 
+- Hidden companion files, whose names start with a dot.
 - `._` files, where macOS keeps details about another file, even when they are named like media.
 - The system's own folders at the top of a drive, including its trash: `.Trashes`, `.Spotlight-V100` and the like. A folder
   somebody named `TRASH` is scanned.
@@ -1396,13 +1412,18 @@ Every file is in exactly one group. Copies are counted **by drive, never by path
 | `retired_only` | on retired drives only, which do not count as copies |
 | `nowhere` | cataloged once, but on no drive now |
 
+Video and audio are shown apart from companion files, in the same groups. A file is a companion going by its newest name.
+
+**It counts contents, not places.** If two folders have the same small XML file and the backup has it once, `copies` calls it backed
+up. `backup --plan` (§2.4) is what says whether every place in a source has its match on the backup.
+
 It also counts, across the groups, files with several copies on one drive, files whose full hashes disagree, and files by number of
 drives. It compares the size of all different files on main drives with what the backup drives can hold.
 
 - **`--gaps`** lists the main-only files by drive and folder. With `--json` it lists each file too.
 - **It only knows what scans saw.** "Not backed up" is said only when there is a backup drive and every one has been completely
   scanned, with no unfinished scan since. Until then it says "not found on a backup so far".
-- It warns about every drive that was never completely scanned or has no role.
+- It warns about every drive that was never completely scanned, was scanned before all the known types were on the list, or has no role.
 
 ## 6. Development Space and Testing
 

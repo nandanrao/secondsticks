@@ -1,9 +1,10 @@
-//! `scan`: catalogs the video and audio in a folder of a drive (plan §5.2).
+//! `scan`: catalogs the files of known types in a folder of a drive (plan §5.2).
 
 use crate::cli::progress::Progress;
 use crate::cli::{now, print_json, Failure, Report};
 use crate::core::drive::{Drive, DriveFolder, DrivePath};
 use crate::core::location::{changes_at, FileId, Location, LocationChange, Seen, Walk};
+use crate::core::media::is_companion;
 use crate::core::scan::{tally, unchanged, Tally};
 use crate::core::text;
 use crate::io::drives::{MountedDrive, MountedDrives};
@@ -91,7 +92,7 @@ fn plan(store: &Store, target: &Target, options: Options, progress: &mut Progres
         progress.listing(found)
     })?;
     let known = inventory
-        .media
+        .known
         .iter()
         .filter(|_| !options.redo)
         .filter_map(|f| {
@@ -144,7 +145,7 @@ fn read_and_save(
     progress: &mut Progress,
 ) -> Result<Done> {
     let drive = &target.drive.drive.id;
-    let to_read = (plan.inventory.media.len() - plan.known.len()) as u64;
+    let to_read = (plan.inventory.known.len() - plan.known.len()) as u64;
     let (mut read, mut bytes_read) = (0, 0);
     let mut seen = BTreeMap::new();
     let mut changes: Vec<LocationChange> = Vec::new();
@@ -152,7 +153,7 @@ fn read_and_save(
     let mut failed = Vec::new();
 
     progress.restart();
-    for found in &plan.inventory.media {
+    for found in &plan.inventory.known {
         let path = &found.path;
         if let Some(id) = plan.known.get(path) {
             seen.insert(path.clone(), Seen::File(id.clone()));
@@ -230,10 +231,12 @@ struct ScanReport<'a> {
     drive_id: &'a str,
     /// From the top of the drive; empty for all of it.
     folder: &'a str,
-    media_files: usize,
+    /// Files of known types, companion files included.
+    known_files: usize,
+    companion_files: usize,
     #[serde(flatten)]
     result: Option<ResultJson>,
-    /// Files that are neither video nor audio, by extension.
+    /// Files of any other type, by extension.
     left_out: &'a BTreeMap<String, u64>,
     apple_double: u64,
     links: u64,
@@ -264,7 +267,8 @@ fn scan_report<'a>(
         drive: label,
         drive_id: id.as_str(),
         folder: target.folder.as_str(),
-        media_files: inventory.media.len(),
+        known_files: inventory.known.len(),
+        companion_files: companions(inventory),
         result,
         left_out: &inventory.other,
         apple_double: inventory.apple_double,
@@ -278,7 +282,7 @@ fn scan_report<'a>(
 }
 
 fn print_plan(target: &Target, plan: &Plan, json: bool) -> Result<ExitCode> {
-    let to_read = plan.inventory.media.len() - plan.known.len();
+    let to_read = plan.inventory.known.len() - plan.known.len();
     if json {
         let mut report = Report::new("scan", 0);
         report.skipped = plan.known.len() as u64;
@@ -370,11 +374,18 @@ fn heading(target: &Target, inventory: &Inventory) -> String {
         "" => "whole drive".to_string(),
         folder => folder.to_string(),
     };
-    let found = text::files(inventory.media.len() as u64);
+    let companions = companions(inventory);
     format!(
-        "{} ({place}): {found} of video and audio",
-        target.drive.drive.label
+        "{} ({place}): {} of video and audio, {} companion files",
+        target.drive.drive.label,
+        text::files((inventory.known.len() - companions) as u64),
+        text::count(companions as u64)
     )
+}
+
+fn companions(inventory: &Inventory) -> usize {
+    let names = inventory.known.iter().map(|f| f.path.name());
+    names.filter(|name| is_companion(name)).count()
 }
 
 fn print_left_out(inventory: &Inventory) {
@@ -394,7 +405,7 @@ fn print_left_out(inventory: &Inventory) {
         parts.push(format!("{} links", text::count(inventory.links)));
     }
     if !parts.is_empty() {
-        println!("  left out, not video or audio: {}", parts.join(", "));
+        println!("  left out, other types: {}", parts.join(", "));
     }
     for other in &inventory.other_drives {
         println!("  left out, another drive: {}", other.display());

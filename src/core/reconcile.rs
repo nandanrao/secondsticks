@@ -7,6 +7,7 @@ use crate::core::location::{FileId, FileRecord};
 use crate::core::names::{decomposed, folders, name_before_parking, place_key, NameKey};
 use crate::core::tree::{Item, Place, Tree, Wanted};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::Arc;
 
 /// What it takes to make a tree match. Every list is in order of drive and path.
 ///
@@ -48,8 +49,9 @@ pub enum Change {
 pub struct Copy {
     pub to: Place,
     pub file: FileRecord,
-    /// Everywhere the file can be read from once all renames are done.
-    pub sources: Vec<Place>,
+    /// Everywhere the file can be read from once all renames are done. Shared by all copies of one file,
+    /// because a small companion file can be at thousands of places.
+    pub sources: Arc<[Place]>,
 }
 
 /// Why the wanted tree cannot be reached.
@@ -127,24 +129,28 @@ pub fn compare(current: &Tree, wanted: &Wanted, disagreeing: &BTreeSet<FileId>) 
 
     let moved: BTreeMap<&Place, &DrivePath> =
         plan.renames.iter().map(|r| (&r.from, &r.to)).collect();
+    let mut sources: BTreeMap<FileId, Arc<[Place]>> = BTreeMap::new();
+    let mut reported: BTreeSet<(FileId, DriveId)> = BTreeSet::new();
     for item in needed {
         let have = now.get(&item.file.id).map_or(&[][..], Vec::as_slice);
-        plan.outside.extend(
-            have.iter()
-                .filter(|i| i.place.drive == item.place.drive)
-                .filter(|i| !wanted.scope().contains(&i.place))
-                .cloned(),
-        );
-        let sources: BTreeSet<Place> = have
-            .iter()
-            .map(|i| match moved.get(&i.place) {
+        if reported.insert((item.file.id.clone(), item.place.drive.clone())) {
+            plan.outside.extend(
+                have.iter()
+                    .filter(|i| i.place.drive == item.place.drive)
+                    .filter(|i| !wanted.scope().contains(&i.place))
+                    .cloned(),
+            );
+        }
+        let sources = sources.entry(item.file.id.clone()).or_insert_with(|| {
+            let after_renames = have.iter().map(|i| match moved.get(&i.place) {
                 Some(to) => Place {
                     drive: i.place.drive.clone(),
                     path: (*to).clone(),
                 },
                 None => i.place.clone(),
-            })
-            .collect();
+            });
+            after_renames.collect::<BTreeSet<_>>().into_iter().collect()
+        });
         if sources.is_empty() {
             plan.conflicts.push(Conflict::NoSource {
                 wanted: item.clone(),
@@ -153,7 +159,7 @@ pub fn compare(current: &Tree, wanted: &Wanted, disagreeing: &BTreeSet<FileId>) 
         plan.copies.push(Copy {
             to: item.place,
             file: item.file,
-            sources: sources.into_iter().collect(),
+            sources: Arc::clone(sources),
         });
     }
 

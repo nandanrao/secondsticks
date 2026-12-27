@@ -1,4 +1,4 @@
-//! Lists the video and audio in a folder of a drive without opening any of it (plan §5.2).
+//! Lists the files of known types in a folder of a drive without opening any of it (plan §5.2).
 
 use crate::core::drive::{DriveFolder, DrivePath};
 use crate::core::media::{file_type, is_system_folder, FileType};
@@ -23,9 +23,9 @@ pub struct Problem {
 
 #[derive(Debug, Default)]
 pub struct Inventory {
-    /// In path order.
-    pub media: Vec<Found>,
-    /// Files that are neither video nor audio, counted by extension.
+    /// Files of the types that are cataloged, in path order.
+    pub known: Vec<Found>,
+    /// Files of any other type, counted by extension.
     pub other: BTreeMap<String, u64>,
     pub apple_double: u64,
     /// Never followed: what they point at is found where it really is, or is on another drive.
@@ -64,9 +64,9 @@ pub fn list(mount: &Path, folder: &DriveFolder, mut found: impl FnMut(u64)) -> R
             Ok(entries) => walk.read(&dir, entries),
             Err(e) => walk.unread(&dir, &e),
         }
-        found(walk.out.media.len() as u64);
+        found(walk.out.known.len() as u64);
     }
-    walk.out.media.sort_by(|a, b| a.path.cmp(&b.path));
+    walk.out.known.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(walk.out)
 }
 
@@ -115,7 +115,7 @@ impl Walker<'_> {
             }
         } else if kind.is_file() {
             match file_type(name) {
-                FileType::Media => self.out.media.push(Found {
+                FileType::Known(_) => self.out.known.push(Found {
                     path: DrivePath::from_path(path.strip_prefix(self.mount)?)?,
                     size: entry.metadata().ok().map(|m| m.len()),
                 }),
@@ -142,7 +142,7 @@ mod tests {
     }
 
     fn paths(inventory: &Inventory) -> Vec<&str> {
-        inventory.media.iter().map(|f| f.path.as_str()).collect()
+        inventory.known.iter().map(|f| f.path.as_str()).collect()
     }
 
     fn whole() -> DriveFolder {
@@ -150,7 +150,7 @@ mod tests {
     }
 
     #[test]
-    fn finds_media_in_path_order_and_counts_the_rest() {
+    fn finds_known_types_in_path_order_and_counts_the_rest() {
         let dir = tempfile::tempdir().unwrap();
         make(
             dir.path(),
@@ -159,13 +159,14 @@ mod tests {
                 "DAY 1 /A.MP4",
                 "DAY 1 /._A.MP4",
                 "DAY 1 /A.XML",
+                "DAY 1 /A.prproj",
                 "A:B.mov",
                 "caf\u{e9}/x.mxf",
                 ".Trashes/501/old.mov",
                 ".Spotlight-V100/x.mov",
                 "DAY 1 /.Trashes/kept.mov",
                 "notes",
-                "b.xml",
+                "b.prproj",
                 "c.newcam",
             ],
         );
@@ -176,18 +177,19 @@ mod tests {
                 "A:B.mov",
                 "DAY 1 /.Trashes/kept.mov",
                 "DAY 1 /A.MP4",
+                "DAY 1 /A.XML",
                 "TRASH/B.WAV",
                 "caf\u{e9}/x.mxf"
             ]
         );
-        let other = [("", 1), ("newcam", 1), ("xml", 2)].map(|(e, n)| (e.to_string(), n));
+        let other = [("", 1), ("newcam", 1), ("prproj", 2)].map(|(e, n)| (e.to_string(), n));
         assert_eq!(got.other, other.into());
         assert_eq!(got.apple_double, 1);
-        assert_eq!(got.media[0].size, Some(7));
+        assert_eq!(got.known[0].size, Some(7));
         assert!(got.unread.is_empty());
 
         let day = list(dir.path(), &DriveFolder::new("DAY 1 ").unwrap(), |_| ()).unwrap();
-        assert_eq!(paths(&day).len(), 2);
+        assert_eq!(paths(&day).len(), 3);
         assert!(list(
             dir.path(),
             &DriveFolder::new(".Trashes/501").unwrap(),

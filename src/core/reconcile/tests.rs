@@ -156,7 +156,45 @@ fn places_beyond_those_there_are_copied_from_anywhere_after_the_renames() {
     ];
     assert_eq!(plan.copies.len(), 1);
     assert_eq!(plan.copies[0].to.path.as_str(), "NEW/B.MOV");
-    assert_eq!(plan.copies[0].sources, sources);
+    assert_eq!(plan.copies[0].sources[..], sources);
+}
+
+#[test]
+fn one_missing_place_among_thousands_with_the_same_contents_is_found() {
+    const PLACES: usize = 5_000;
+    let name = |top: &str, n: usize| format!("{top}/CARD {}/CLIP{n:04}.XML", n % 50);
+    let (source, old, new) = (
+        (0..PLACES).map(|n| name("S", n)).collect::<Vec<_>>(),
+        (0..PLACES).map(|n| name("OLD", n)).collect::<Vec<_>>(),
+        (0..PLACES).map(|n| name("NEW", n)).collect::<Vec<_>>(),
+    );
+    let there = |n: usize| match n {
+        7 => None,
+        _ if n % 2 == 0 => Some(&new[n]),
+        _ => Some(&old[n]),
+    };
+    let mut current: Vec<Row> = source
+        .iter()
+        .map(|p| (SOURCE, p.as_str(), "same"))
+        .collect();
+    let on_target = (0..PLACES).filter_map(there);
+    current.extend(on_target.map(|p| (TARGET, p.as_str(), "same")));
+    let want: Vec<(&str, &str)> = new.iter().map(|p| (p.as_str(), "same")).collect();
+
+    let started = std::time::Instant::now();
+    let plan = planned(&current, &want);
+    let steps = order(&plan).unwrap();
+    assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
+    assert_eq!(plan.in_place.len(), PLACES / 2);
+    assert_eq!(plan.renames.len(), PLACES / 2 - 1);
+    assert_eq!(steps.len(), PLACES / 2);
+    let missing: Vec<_> = plan.copies.iter().map(|c| c.to.path.as_str()).collect();
+    assert_eq!(missing, [new[7].as_str()]);
+
+    let none_there: Vec<Row> = current.iter().copied().filter(|r| r.0 == SOURCE).collect();
+    let started = std::time::Instant::now();
+    assert_eq!(planned(&none_there, &want).copies.len(), PLACES);
+    assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
 }
 
 #[test]
@@ -311,7 +349,7 @@ fn chains_run_from_the_free_end_and_copies_come_last() {
 
 #[test]
 fn a_swap_parks_one_file_where_scan_still_sees_it() {
-    use crate::core::media::{file_type, FileType};
+    use crate::core::media::{file_type, FileType, Kind};
     let current = [(TARGET, "D/A.MOV", "a"), (TARGET, "D/B.MOV", "b")];
     let plan = planned(&current, &[("D/A.MOV", "b"), ("D/B.MOV", "a")]);
     assert_eq!(
@@ -322,7 +360,10 @@ fn a_swap_parks_one_file_where_scan_still_sees_it() {
             "rename D/secondsticks-parked-1-A.MOV > D/B.MOV",
         ]
     );
-    assert_eq!(file_type("secondsticks-parked-1-A.MOV"), FileType::Media);
+    assert_eq!(
+        file_type("secondsticks-parked-1-A.MOV"),
+        FileType::Known(Kind::Video)
+    );
 }
 
 #[test]

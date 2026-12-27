@@ -84,7 +84,7 @@ src/
 │   ├── location.rs   # which location rows a scan should add (§3.3)
 │   ├── hash.rs       # the quick fingerprint recipe (§3.2)
 │   ├── run.rs        # the timestamp every row of a run shares (§3.6)
-│   ├── media.rs      # which files are video or audio, by name (§5.2)
+│   ├── media.rs      # which files are video, audio or companions, by name (§5.2)
 │   ├── scan.rs       # what a scan must read, and counting what changed (§5.2)
 │   ├── copies.rs     # which files are backed up (§5.15)
 │   ├── tree.rs       # which file is where, as it is and as wanted, and the scope (§2.4)

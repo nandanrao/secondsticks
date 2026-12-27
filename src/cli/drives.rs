@@ -24,6 +24,8 @@ pub struct DriveRow {
     pub last_full_scan: Option<String>,
     /// A later scan could not finish, so newer files may not be listed.
     pub unfinished_since: bool,
+    /// It was last completely scanned before all the file types were known.
+    pub types_missed: bool,
     /// Counted by path, as they are on the drive.
     pub files: u64,
     pub bytes: u64,
@@ -116,6 +118,7 @@ pub fn rows(
                 capacity: known.drive.capacity,
                 last_full_scan: coverage.last_full.map(|t| t.to_string()),
                 unfinished_since: coverage.unfinished_since,
+                types_missed: coverage.types_missed,
                 files: here().count() as u64,
                 bytes: here().map(|c| c.size).sum(),
                 scanned: scanned(coverage),
@@ -127,11 +130,17 @@ pub fn rows(
 }
 
 fn scanned(c: Coverage) -> String {
-    match (c.last_full, c.unfinished_since) {
-        (None, _) => "never".into(),
-        (Some(t), false) => t.to_minute(),
-        (Some(t), true) => format!("{}, later one unfinished", t.to_minute()),
+    let Some(last) = c.last_full else {
+        return "never".into();
+    };
+    let mut text = last.to_minute();
+    if c.types_missed {
+        text += ", without companion files";
     }
+    if c.unfinished_since {
+        text += ", later one unfinished";
+    }
+    text
 }
 
 pub fn print_drives(rows: &[DriveRow]) {

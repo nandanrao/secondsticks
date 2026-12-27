@@ -36,7 +36,7 @@ fn with_findings<T>(
     let (files, copies) = (store.files()?, store.current_copies()?);
     let conflicts = store.full_hash_conflicts()?;
     let drives = rows(&store.drives()?, &store.scans()?, &copies, connected);
-    let standings = standings(&files, &copies, &conflicts);
+    let standings = standings(&files, &copies, &conflicts, &store.last_paths()?);
     let findings = Findings {
         summary: summarize(&standings),
         certain: backups_fully_seen(store)?,
@@ -81,10 +81,14 @@ impl Findings {
     fn warnings(&self) -> Vec<String> {
         let mut out = Vec::new();
         for d in self.drives.iter().filter(|d| d.role != Some("retired")) {
-            let what = match (&d.last_full_scan, d.unfinished_since) {
-                (None, _) => "has never been completely scanned",
-                (Some(_), true) => "has a later scan that did not finish",
-                (Some(_), false) => continue,
+            let what = if d.last_full_scan.is_none() {
+                "has never been completely scanned"
+            } else if d.types_missed {
+                "was last scanned before companion files (XML, CPF, checksum lists...) were cataloged; scan it again"
+            } else if d.unfinished_since {
+                "has a later scan that did not finish"
+            } else {
+                continue;
             };
             out.push(format!(
                 "{} {what}: files on it may not be counted here",
@@ -130,20 +134,11 @@ impl Findings {
 }
 
 fn print_summary(f: &Findings) {
-    println!("Video and audio, as of the last scan of each drive\n");
+    println!("Files as of the last scan of each drive\n");
     print_drives(&f.drives);
     println!();
-    let mut table: Vec<Vec<String>> = Standing::ALL
-        .into_iter()
-        .map(|s| line(f.describe(s), f.total(s)))
-        .collect();
-    let mut all = Total::default();
-    for t in f.summary.standings.values() {
-        all.files += t.files;
-        all.bytes += t.bytes;
-    }
-    table.push(line("all files, each counted once", all));
-    print_table(&table, &[1, 2]);
+    print_table(&standings_table(f), &[1, 2, 3, 4]);
+    println!("\nFiles are counted by contents: one is on a backup if a file with the same contents is anywhere on it.");
 
     println!();
     let mut table: Vec<Vec<String>> = f
@@ -171,6 +166,26 @@ fn print_summary(f: &Findings) {
         text::bytes(f.backup_capacity)
     );
     print_warnings(f);
+}
+
+fn standings_table(f: &Findings) -> Vec<Vec<String>> {
+    let companions = |s| f.summary.companions.get(&s).copied().unwrap_or_default();
+    let footage = |s| f.total(s).without(companions(s));
+    let row = |what: &str, footage: Total, companions: Total| {
+        let mut cells = line(what, footage);
+        cells.extend(line("", companions).split_off(1));
+        cells
+    };
+    let heading = ["", "VIDEO AND AUDIO", "", "COMPANION FILES", ""];
+    let mut table = vec![heading.map(String::from).to_vec()];
+    table.extend(Standing::ALL.map(|s| row(f.describe(s), footage(s), companions(s))));
+    let all = |of: &dyn Fn(Standing) -> Total| Standing::ALL.into_iter().map(of).sum();
+    table.push(row(
+        "all files, each counted once",
+        all(&footage),
+        all(&companions),
+    ));
+    table
 }
 
 fn print_gaps(f: &Findings, standings: &[FileStanding]) {
@@ -262,6 +277,8 @@ struct CopiesReport {
     /// Whether `main_only` files are surely not backed up, as of the last scans.
     certain: bool,
     standings: BTreeMap<&'static str, TotalJson>,
+    /// The part of `standings` that is companion files.
+    companion_standings: BTreeMap<&'static str, TotalJson>,
     files_by_number_of_drives: BTreeMap<usize, TotalJson>,
     several_copies_on_one_drive: TotalJson,
     full_hashes_disagree: TotalJson,
@@ -310,6 +327,12 @@ fn json_report(f: &Findings, standings: &[FileStanding], with_gaps: bool) -> Cop
         standings: Standing::ALL
             .into_iter()
             .map(|s| (s.as_str(), f.total(s).into()))
+            .collect(),
+        companion_standings: f
+            .summary
+            .companions
+            .iter()
+            .map(|(s, t)| (s.as_str(), (*t).into()))
             .collect(),
         files_by_number_of_drives: f
             .summary
@@ -371,7 +394,7 @@ mod tests {
     use tempfile::TempDir;
 
     struct Film {
-        _dir: TempDir,
+        dir: TempDir,
         store: Store,
     }
 
@@ -403,7 +426,7 @@ mod tests {
             Store::create(&path).unwrap();
             Self {
                 store: Store::open(&path).unwrap(),
-                _dir: dir,
+                dir,
             }
         }
 
@@ -434,6 +457,12 @@ mod tests {
         fn stop_scan(&mut self, n: u8) {
             let whole = DriveFolder::new("").unwrap();
             self.save(|w| w.record_stopped_scan(&id(n), &whole, time()));
+        }
+
+        /// Makes the scans so far look as if an older secondsticks made them.
+        fn age_scans(&self) {
+            let conn = rusqlite::Connection::open(self.dir.path().join("film.db")).unwrap();
+            conn.execute("UPDATE scans SET types = 1", []).unwrap();
         }
 
         fn check(&mut self, n: u8, path: &str, file: &str, hash: &str) {
@@ -544,6 +573,45 @@ mod tests {
         film.stop_scan(2);
         assert_eq!(film.main_only_text(), unsure);
         assert_eq!(film.json()["certain"], false);
+    }
+
+    #[test]
+    fn companion_files_are_counted_apart_and_by_contents() {
+        let mut film = Film::new();
+        let main = [
+            ("A.MP4", "a"),
+            ("1/A.XML", "x"),
+            ("2/A.XML", "x"),
+            ("m.mhl", "m"),
+        ];
+        film.scan(1, MAIN, &main);
+        film.scan(2, BACKUP, &[("A.MP4", "a"), ("1/A.XML", "x")]);
+        let got = film.json();
+        let one = json!({"files": 1, "bytes": 10});
+        assert_eq!(got["standings"]["matched"]["files"], 2);
+        assert_eq!(got["companion_standings"]["matched"], one);
+        assert_eq!(got["companion_standings"]["main_only"], one);
+        let table = with_findings(&film.store, &BTreeSet::new(), |f, _| {
+            Ok(crate::cli::table_lines(&standings_table(f), &[1, 2, 3, 4]))
+        })
+        .unwrap();
+        let all: Vec<&str> = table.last().unwrap().split_whitespace().skip(5).collect();
+        assert_eq!(all.join(" "), "1 file 10 bytes 2 files 20 bytes");
+    }
+
+    #[test]
+    fn a_scan_before_companion_files_proves_nothing_about_them() {
+        let mut film = Film::new();
+        film.scan(1, MAIN, &[("A", "a")]);
+        film.scan(2, BACKUP, &[]);
+        assert_eq!(film.json()["certain"], true);
+        film.age_scans();
+        let got = film.json();
+        assert_eq!(got["certain"], false);
+        assert_eq!(got["drives"][1]["types_missed"], true);
+        assert!(got["warnings"].to_string().contains("companion files"));
+        film.scan(2, BACKUP, &[]);
+        assert_eq!(film.json()["certain"], true);
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! Drives and places on them (plan §3.7). A place is always relative to its drive, because where a
 //! drive is mounted can change each time it is plugged in.
 
+use crate::core::media::TYPES_VERSION;
 use crate::core::run::RunTime;
 use anyhow::{bail, Context, Result};
 use std::fmt;
@@ -87,6 +88,8 @@ pub struct Scan {
     pub started: RunTime,
     pub finished: RunTime,
     pub completed: bool,
+    /// Which version of the list of file types it looked for (`core::media`).
+    pub types: u32,
 }
 
 /// How far the scans of a drive can be relied on to have seen everything on it.
@@ -96,20 +99,21 @@ pub struct Coverage {
     pub last_full: Option<RunTime>,
     /// A scan since then could not finish, and nothing has completed it.
     pub unfinished_since: bool,
+    /// No complete scan has looked for all the file types known now.
+    pub types_missed: bool,
 }
 
 impl Coverage {
     pub fn is_complete(&self) -> bool {
-        self.last_full.is_some() && !self.unfinished_since
+        self.last_full.is_some() && !self.unfinished_since && !self.types_missed
     }
 }
 
 pub fn coverage(drive: &DriveId, scans: &[Scan]) -> Coverage {
     let own = || scans.iter().filter(|s| s.drive == *drive);
-    let last_full = own()
-        .filter(|s| s.completed && s.folder.is_whole_drive())
-        .map(|s| s.started)
-        .max();
+    let full = || own().filter(|s| s.completed && s.folder.is_whole_drive());
+    let last_full = full().map(|s| s.started).max();
+    let types_missed = last_full.is_some() && !full().any(|s| s.types >= TYPES_VERSION);
     let unfinished_since = own()
         .filter(|s| !s.completed && Some(s.started) > last_full)
         .any(|stopped| {
@@ -120,6 +124,7 @@ pub fn coverage(drive: &DriveId, scans: &[Scan]) -> Coverage {
     Coverage {
         last_full,
         unfinished_since,
+        types_missed,
     }
 }
 
@@ -313,12 +318,22 @@ mod tests {
             started: RunTime::from_millis(ms).unwrap(),
             finished: RunTime::from_millis(ms).unwrap(),
             completed,
+            types: TYPES_VERSION,
         };
         let state = |scans: &[Scan]| {
             let c = coverage(&drive, scans);
             (c.last_full.is_some(), c.is_complete())
         };
         assert_eq!(state(&[]), (false, false));
+        let before_companions = Scan {
+            types: 1,
+            ..scan(1, "", true)
+        };
+        assert_eq!(
+            state(std::slice::from_ref(&before_companions)),
+            (true, false)
+        );
+        assert_eq!(state(&[before_companions, scan(2, "", true)]), (true, true));
         assert_eq!(state(&[scan(1, "DAY 1", true)]), (false, false));
         assert_eq!(state(&[scan(1, "", false)]), (false, false));
         let mut scans = vec![scan(1, "", false), scan(2, "", true)];

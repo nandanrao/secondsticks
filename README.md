@@ -35,7 +35,7 @@ Plug drives in as they fit, in any order, and scan each one:
 secondsticks scan "/Volumes/BF_1"
 ```
 
-- It catalogs video and audio, and counts the other files it left out by extension. **Look through that list:** a camera format
+- It catalogs video, audio and their companion files (XML, CPF, MIF, HPRJ, MHL and TXT, such as checksum lists), and counts the other files it left out by extension. **Look through that list:** a camera format
   it does not know would be there.
 - `--dry-run` shows what it would read, without saving.
 - It can be stopped at any time. Run it again and it carries on.
@@ -72,6 +72,8 @@ secondsticks copies --gaps    # folders with files that are on main drives only
 | unclear: on a drive with no role | set the drive's role first |
 
 - Two copies on one drive count as one.
+- Files are counted by contents, not by place. A small XML that several folders share counts as backed up if the backup has it once.
+- After an update that adds file types, drives have to be scanned again. `drives` says so, and it is quick.
 - The answer is as old as the last scan of each drive, shown at the top. **Read the warnings at the end.**
 - Full hashes are not made by any command yet, so for now files are at best "quick fingerprints match".
 

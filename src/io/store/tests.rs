@@ -443,6 +443,7 @@ fn a_scan_keeps_its_folder_and_times() {
         w.finish_scan(&walk, time(9_999))
     });
     let expected = Scan {
+        types: TYPES_VERSION,
         drive: d.id,
         folder,
         started,

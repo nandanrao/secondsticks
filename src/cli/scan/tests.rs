@@ -95,14 +95,15 @@ fn a_second_scan_reads_nothing_and_adds_only_its_scan_row() {
     let mut desk = Desk::new();
     desk.put(1, "DAY 1/A.MP4", "a");
     desk.put(1, "DAY 1/A.WAV", "b");
-    desk.put(1, "DAY 1/notes.txt", "n");
+    desk.put(1, "DAY 1/A.prproj", "n");
+    desk.put(1, "DAY 1/A.XML", "x");
     let first = desk.scan(1, "");
-    assert_eq!((first.read, first.tally.new, first.completed), (2, 2, true));
-    assert_eq!(first.inventory.other, [("txt".to_string(), 1)].into());
+    assert_eq!((first.read, first.tally.new, first.completed), (3, 3, true));
+    assert_eq!(first.inventory.other, [("prproj".to_string(), 1)].into());
 
     let before = desk.rows();
     let second = desk.scan(1, "");
-    assert_eq!((second.read, second.skipped), (0, 2));
+    assert_eq!((second.read, second.skipped), (0, 3));
     assert_eq!(second.tally, Tally::default());
     assert_eq!(desk.rows(), before + 1);
     assert_eq!(desk.store.scans().unwrap().len(), 2);

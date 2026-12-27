@@ -97,7 +97,7 @@ fn run(disks: &mut Disks, step: &Step) -> Result<(), String> {
             disk.rename(m.from.as_str(), m.to.as_str(), m.file.id.as_str())
         }
         Step::Copy(c) => {
-            for source in &c.sources {
+            for source in c.sources.iter() {
                 let disk = &disks[&number(&source.drive)];
                 let there = disk.files.get(&NameKey::new(source.path.as_str()));
                 if there.map(|(_, f)| f.as_str()) != Some(c.file.id.as_str()) {

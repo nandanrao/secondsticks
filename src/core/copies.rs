@@ -1,12 +1,14 @@
 //! Which files are safely on more than one drive (plan §5.15). Copies are counted by drive, never by
 //! path: two on one drive are lost together.
 
-use crate::core::drive::{DriveId, DriveRole};
+use crate::core::drive::{DriveId, DrivePath, DriveRole};
 use crate::core::hash::FullHash;
 use crate::core::location::{FileId, FileRecord, Location};
+use crate::core::media::is_companion;
 use crate::core::run::RunTime;
 use anyhow::{Context, Result};
 use std::collections::{BTreeMap, BTreeSet};
+use std::iter::Sum;
 
 /// A place a file is now.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -109,6 +111,8 @@ pub struct FileStanding<'a> {
     pub standing: Standing,
     /// Full reads of it have not all agreed, wherever it is.
     pub disagrees: bool,
+    /// Going by its newest name.
+    pub companion: bool,
     /// Its copies on drives that are not retired.
     pub copies: Vec<&'a CurrentCopy>,
 }
@@ -128,6 +132,7 @@ pub fn standings<'a>(
     files: &'a [FileRecord],
     copies: &'a [CurrentCopy],
     conflicts: &[Check],
+    last_paths: &BTreeMap<FileId, DrivePath>,
 ) -> Vec<FileStanding<'a>> {
     let mut by_file: BTreeMap<&FileId, Vec<&CurrentCopy>> = BTreeMap::new();
     for copy in copies {
@@ -143,6 +148,9 @@ pub fn standings<'a>(
                 file,
                 standing: standing(&all, disagrees),
                 disagrees,
+                companion: last_paths
+                    .get(&file.id)
+                    .is_some_and(|path| is_companion(path.name())),
                 copies: all
                     .into_iter()
                     .filter(|c| c.role != Some(DriveRole::Retired))
@@ -195,12 +203,31 @@ impl Total {
         self.files += 1;
         self.bytes += bytes;
     }
+
+    /// `part` must be part of this total.
+    pub fn without(self, part: Self) -> Self {
+        Self {
+            files: self.files - part.files,
+            bytes: self.bytes - part.bytes,
+        }
+    }
+}
+
+impl Sum for Total {
+    fn sum<I: Iterator<Item = Self>>(all: I) -> Self {
+        all.fold(Self::default(), |sum, t| Self {
+            files: sum.files + t.files,
+            bytes: sum.bytes + t.bytes,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Summary {
     /// Every file, once.
     pub standings: BTreeMap<Standing, Total>,
+    /// Of those, the companion files.
+    pub companions: BTreeMap<Standing, Total>,
     /// Files by how many drives they are on, retired drives left out.
     pub by_drives: BTreeMap<usize, Total>,
     /// Files whose full reads disagree, whatever their standing.
@@ -216,6 +243,9 @@ pub fn summarize(files: &[FileStanding]) -> Summary {
     for f in files {
         let (size, drives) = (f.file.size, f.drives());
         summary.standings.entry(f.standing).or_default().add(size);
+        if f.companion {
+            summary.companions.entry(f.standing).or_default().add(size);
+        }
         if drives > 0 {
             summary.by_drives.entry(drives).or_default().add(size);
         }
@@ -271,7 +301,6 @@ pub fn gaps<'a>(files: &[FileStanding<'a>]) -> Vec<GapFolder<'a>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::drive::DrivePath;
 
     const MAIN: Option<DriveRole> = Some(DriveRole::Main);
     const BACKUP: Option<DriveRole> = Some(DriveRole::Backup);
@@ -304,7 +333,7 @@ mod tests {
     }
 
     fn standing_of(copies: &[CurrentCopy]) -> Standing {
-        standings(&[file("a", 10)], copies, &[])[0].standing
+        standings(&[file("a", 10)], copies, &[], &BTreeMap::new())[0].standing
     }
 
     #[test]
@@ -363,7 +392,7 @@ mod tests {
         assert_eq!(standing_of(&two_mains), Standing::MainOnly);
 
         let files = [file("a", 10)];
-        let summary = summarize(&standings(&files, &same_drive, &[]));
+        let summary = summarize(&standings(&files, &same_drive, &[], &BTreeMap::new()));
         assert_eq!(
             summary.by_drives,
             [(
@@ -382,7 +411,7 @@ mod tests {
                 bytes: 10
             }
         );
-        let summary = summarize(&standings(&files, &two_mains, &[]));
+        let summary = summarize(&standings(&files, &two_mains, &[], &BTreeMap::new()));
         assert_eq!(
             summary.by_drives,
             [(
@@ -415,10 +444,10 @@ mod tests {
             checked: copies[1].checked.clone().unwrap(),
         }];
         let files = [file("a", 10)];
-        let got = standings(&files, &copies, &conflicts);
+        let got = standings(&files, &copies, &conflicts, &BTreeMap::new());
         assert_eq!(got[0].standing, Standing::Conflict);
 
-        let main_only = standings(&files, &copies[..1], &conflicts);
+        let main_only = standings(&files, &copies[..1], &conflicts, &BTreeMap::new());
         assert_eq!(main_only[0].standing, Standing::MainOnly);
         assert_eq!(summarize(&main_only).disagreeing.files, 1);
         assert_eq!(gaps(&main_only).len(), 1);
@@ -432,7 +461,7 @@ mod tests {
             copy(1, MAIN, "DAY 1/A copy", None),
             copy(2, MAIN, "A", None),
         ];
-        let standings = standings(&files, &copies, &[]);
+        let standings = standings(&files, &copies, &[], &BTreeMap::new());
         let got: Vec<_> = gaps(&standings)
             .iter()
             .map(|g| (g.label, g.folder, g.total.files, g.total.bytes))
