@@ -16,8 +16,11 @@ achieves.
 
 - **Never rename, move, or modify a source file.** Premiere matches proxies to originals by
   filename; mutating originals breaks offload checksums. All output is sidecar. People may rename
-  or move files outside the tool, and a rescan must recognise them. (Organising files into
-  folders is left for later, plan §10.)
+  or move files outside the tool, and a rescan must recognise them.
+- **In a plan's target, files may be moved and renamed**, including changing filenames to match the source, but
+  only after a clear warning and the person's approval (plan §2.4). The tool never changes the source, never
+  changes a file's contents, never overwrites and never deletes. Only the planning is built; nothing moves,
+  renames or copies a file yet.
 - **Generated output stays out of the media folders.** Media stays pristine; generated files can
   be deleted and rebuilt. The store cannot: it holds human decisions (plan §3).
 - **The store is append-only.** One SQLite database per film. `files`, `locations`,
@@ -84,6 +87,10 @@ src/
 │   ├── media.rs      # which files are video or audio, by name (§5.2)
 │   ├── scan.rs       # what a scan must read, and counting what changed (§5.2)
 │   ├── copies.rs     # which files are backed up (§5.15)
+│   ├── tree.rs       # which file is where, as it is and as wanted, and the scope (§2.4)
+│   ├── names.rs      # when two names are the same to a Mac disk (§2.4)
+│   ├── reconcile.rs  # compare a tree with the wanted one: the plan and its totals (§2.4)
+│   ├── steps.rs      # put a plan in a safe order, and check it against the drive (§2.4)
 │   ├── text.rs       # sizes, counts and times as people read them
 │   ├── settings.rs   # secondsticks.yaml: shape, checks, template (§5.1)
 │   ├── transient.rs  # clap detection over &[f32] — envelope, candidate scoring (§5.13)

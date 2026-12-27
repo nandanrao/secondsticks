@@ -49,8 +49,9 @@ before editing can start.
 
 - **Not the way into Premiere.** That is a separate module, a Premiere plugin that reads the finished
   catalog (§11). It can be built and changed without touching this one.
-- **Not an offload tool.** It catalogs footage that has already been copied.
-- **Not a renamer.** It never changes source files.
+- **Not an offload tool yet.** It catalogs footage that has already been copied. Copying is planned (§2.4), not built.
+- **Not a renamer of sources.** It never changes source files. In a plan's target it may move and rename files, including
+  changing filenames to match the source, after a clear warning and approval (§2.4).
 - **Not an agent.** It is the set of tools an agent uses.
 - **Not for documentaries** or other work shot without slates.
 - **Not a fixer of broken footage**, such as variable frame rate. It reports it.
@@ -64,6 +65,8 @@ The user's own films first. Folder layouts, languages and models stay settings, 
 | Rule | Why |
 |---|---|
 | Never rename, move or change a source file | Premiere matches proxies by filename, and changes break offload checksums. People may rename or move files themselves; a rescan recognises them |
+| In a plan's target, move or rename files only after a clear warning and approval (§2.4) | The person must know that names on the target will change |
+| Never change a file's contents, never overwrite and never delete, on any drive | Footage cannot be shot again |
 | Generated files stay out of the media folders | They can be deleted and rebuilt |
 | The database only gains rows (one exception, §3.6) | Nothing learned or decided is lost |
 | Running something twice changes nothing the second time, except that each scan is noted (§3.7) | Safe to repeat, and paid work is not repeated |
@@ -180,6 +183,52 @@ to work. Its Claude Code side can run the commands directly; ordinary chats woul
 
 **The person needs to see and hear what they are deciding.** `slate read` therefore keeps the frames it read and
 a short sound clip around each slate, in `work/slates/`. `show` and `check` give their paths.
+
+### 2.4 Making one tree match another
+
+**Built: the planning, as pure code. Not built: the executor, which carries a plan out, and `backup`.** No command uses it yet.
+
+Copying a tree, reorganising a disk and offloading a card are the same job: here is what is where, here is what should be.
+They differ only in the wanted tree.
+
+| Layer | What it does | What it knows |
+|---|---|---|
+| **Use cases**, such as `backup` | make the wanted tree, set the policy, warn and ask | what the job is for |
+| **Engine** | compares, orders and runs | trees; nothing about backups |
+| **Actions** | copy, rename, verify | one file |
+
+- **There is no delete action.** A file in the target that is not wanted is a **leftover**. The engine lists leftovers and the caller
+  decides: `backup` will refuse any plan that has them.
+- **Planning and scanning are separate.** The planner takes trees as plain values and never scans or looks at a disk. A
+  use case scans first.
+- **The scope** is the folders of the target that the wanted tree describes completely. Files outside it are never moved and are not
+  leftovers. If a file is to be copied to a drive that has it outside the scope, the plan says where. A use case must
+  keep its source out of the scope, because everything in the scope may be renamed.
+
+**Comparing**
+
+- Files are matched by identity (§3.2), never by name.
+- A file with several places on a drive is paired by filename first, then folder, then path order. If there are too few
+  places, the rest are copies, perhaps from the same drive.
+- Each rename says whether the filename changes, changes only in case, or stays while the folder changes, so that filename changes
+  can be shown apart.
+- A file whose full hashes disagree (§3.8) is reported, not copied or accepted.
+- **A plan with conflicts cannot be put in order.** Conflicts are a path held by a file that stays, a file where a folder must be or
+  the reverse, two wanted files with one name, a file that is nowhere, and hashes that disagree. A folder stays when it is
+  emptied, so a file can never take its place.
+
+**Names.** HFS+ and default APFS ignore case and treat both spellings of an accent as one, so names are compared that way and kept as
+given. A different accent spelling is not a rename. A different case is, but only in the filename: renaming a file cannot
+change a folder that is already there.
+
+**Order.** All renames, then all copies. A chain of renames starts at its free end. In a circle, such as a swap, one file is first
+**parked** under a temporary name in the same folder: `A.MOV` becomes `secondsticks-parked-1-A.MOV`. If the run stops there:
+
+- `scan` still sees it, because its name ends as it did before, and it is still in the scope
+- comparing again finds it by its contents, and pairs it as if it still had its old name, so the job ends the same way
+
+**Checking.** Before a plan is run, it is checked against the free space, less a reserve, and against files and folders on the target
+that the catalog does not have, because `scan` keeps only video and audio.
 
 ---
 
@@ -1474,6 +1523,7 @@ A confident wrong slate is worse than none, so those count most.
 - **`proxy`:** interrupt an encode, delete a proxy, two originals with one name, no sound, a rotated clip.
 - **Slates:** second sticks, slate at the end, soft sticks, no sound, several slates in one clip, no slate.
 - **Clap detector:** a generated clap at a known position, found to within one sample.
+- **Plans (§2.4):** random trees on a disk in memory that refuses to overwrite, stopped after every step and planned again.
 - **Failures:** damaged and empty files, WAVs with no metadata, a model that returns nonsense or refuses.
 - **ffmpeg can report success after writing a truncated file.** Always compare the output's length with the
   original's, and fail if they differ by more than a frame.
@@ -1659,8 +1709,7 @@ two languages.
 - **Listening for slates** the transcript missed, with an audio model. Add it to `slate find` if too many are missed.
 - **Clap search with no slate nearby.** A spike alone could be a door. If matching pairs an unlabelled file, look
   for its clap at the matching time.
-- **Organising files into folders:** compare the current tree with the wanted one, preview, apply, and undo singly
-  or together. Never renaming.
+- **Organising files into folders:** a use case of §2.4 that still needs its own wanted tree, preview and undo.
 - **Offload reports.** Resolve 21 writes an `.mhl` and `md5sums.txt` per cloned folder. Reading them could prove
   an offload was exact.
 - **Sony camera XML files**, which hold extra camera details.

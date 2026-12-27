@@ -26,7 +26,7 @@ impl FileId {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct FileRecord {
     pub id: FileId,
     pub size: u64,
