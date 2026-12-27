@@ -2,6 +2,7 @@
 //! drive is mounted can change each time it is plugged in.
 
 use crate::core::media::TYPES_VERSION;
+use crate::core::names::NameKey;
 use crate::core::run::RunTime;
 use anyhow::{bail, Context, Result};
 use std::fmt;
@@ -126,6 +127,23 @@ pub fn coverage(drive: &DriveId, scans: &[Scan]) -> Coverage {
         unfinished_since,
         types_missed,
     }
+}
+
+/// When a folder was last completely scanned, for every type known now. `None` also if a later scan of any
+/// of it was left unfinished: what is known may then be wrong.
+pub fn last_scanned(drive: &DriveId, folder: &DriveFolder, scans: &[Scan]) -> Option<RunTime> {
+    let key = |f: &DriveFolder| DriveFolder(NameKey::new(f.as_str()).as_str().to_string());
+    let folder = key(folder);
+    let own = || scans.iter().filter(|s| s.drive == *drive);
+    let complete = || own().filter(|s| s.completed && s.types >= TYPES_VERSION);
+    let unfinished = own().filter(|s| !s.completed).any(|stopped| {
+        let part = key(&stopped.folder);
+        let smaller = if folder.covers(&part) { &part } else { &folder };
+        let later = |s: &Scan| s.started > stopped.started && key(&s.folder).covers(smaller);
+        (part.covers(&folder) || folder.covers(&part)) && !complete().any(later)
+    });
+    let covering = complete().filter(|s| key(&s.folder).covers(&folder));
+    covering.map(|s| s.started).max().filter(|_| !unfinished)
 }
 
 /// The drive a person means by a name or a UUID. A name that several drives have is refused.
@@ -345,5 +363,14 @@ mod tests {
         scans.push(scan(5, "DAY 1", true));
         assert_eq!(state(&scans), (true, true));
         assert_eq!(coverage(&known(2, "").drive.id, &scans).last_full, None);
+
+        let scanned = |folder: &str, scans: &[Scan]| {
+            last_scanned(&drive, &DriveFolder::new(folder).unwrap(), scans).is_some()
+        };
+        assert!(scanned("DAY 1/A", &scans) && scanned("", &scans));
+        assert!(!scanned("DAY 1/A", &scans[..4]) && scanned("DAY 2", &scans[..4]));
+        assert!(!scanned("", &scans[..4]) && !scanned("", &[]));
+        assert!(scanned("day 1/a", &[scan(1, "DAY 1", true)]));
+        assert!(!scanned("DAY 2", &[scan(1, "DAY 1", true)]));
     }
 }

@@ -1,8 +1,10 @@
 //! The user's one list of folders that a backup skips, whatever the reason (plan §5.1).
 
+use crate::core::copies::CurrentCopy;
 use crate::core::drive::{find_drive, DriveId, DrivePath, KnownDrive};
 use crate::core::names::NameKey;
 use anyhow::{ensure, Context, Result};
+use std::collections::BTreeSet;
 
 /// The entries of the list, with their drives looked up.
 #[derive(Debug, Clone, Default)]
@@ -35,17 +37,25 @@ impl IgnoreList {
         patterns.iter().map(parse).collect::<Result<_>>().map(Self)
     }
 
-    /// The entries as they were written.
-    pub fn entries(&self) -> impl Iterator<Item = &str> {
-        self.0.iter().map(|p| p.text.as_str())
-    }
-
+    /// Whether an entry fits the file or a folder it is in.
     pub fn covers(&self, drive: &DriveId, path: &DrivePath) -> bool {
         !self.fitting(drive, path).is_empty()
     }
 
-    /// The numbers of the entries that fit the file or a folder it is in.
-    pub fn fitting(&self, drive: &DriveId, path: &DrivePath) -> Vec<usize> {
+    /// Entries that fit none of these files, as they were written.
+    pub fn unused(&self, copies: &[CurrentCopy]) -> Vec<&str> {
+        let places = copies.iter().map(|c| &c.location);
+        let used: BTreeSet<usize> = places
+            .flat_map(|l| self.fitting(&l.drive, &l.path))
+            .collect();
+        let entries = self.0.iter().enumerate();
+        entries
+            .filter(|(i, _)| !used.contains(i))
+            .map(|(_, p)| p.text.as_str())
+            .collect()
+    }
+
+    fn fitting(&self, drive: &DriveId, path: &DrivePath) -> Vec<usize> {
         if self.0.is_empty() {
             return Vec::new();
         }

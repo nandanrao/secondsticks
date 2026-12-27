@@ -29,8 +29,30 @@ pub struct Move {
     pub file: FileRecord,
 }
 
+impl Move {
+    pub fn from(&self) -> Place {
+        self.at(&self.from)
+    }
+
+    pub fn to(&self) -> Place {
+        self.at(&self.to)
+    }
+
+    fn at(&self, path: &DrivePath) -> Place {
+        Place {
+            drive: self.drive.clone(),
+            path: path.clone(),
+        }
+    }
+}
+
 impl Step {
-    fn destination(&self) -> (&DriveId, &DrivePath) {
+    /// The drive it changes.
+    pub fn target(&self) -> &DriveId {
+        self.destination().0
+    }
+
+    pub fn destination(&self) -> (&DriveId, &DrivePath) {
         match self {
             Self::Park(m) | Self::Rename(m) => (&m.drive, &m.to),
             Self::Copy(c) => (&c.to.drive, &c.to.path),
@@ -56,6 +78,20 @@ pub fn order(plan: &Plan) -> Result<Vec<Step>> {
     }
     steps.extend(plan.copies.iter().cloned().map(Step::Copy));
     Ok(steps)
+}
+
+/// The steps of a plan with conflicts, to show what was intended. They cannot be carried out.
+pub fn in_any_order(plan: &Plan) -> Vec<Step> {
+    let renames = plan.renames.iter().map(|r| {
+        Step::Rename(Move {
+            drive: r.from.drive.clone(),
+            from: r.from.path.clone(),
+            to: r.to.clone(),
+            file: r.file.clone(),
+        })
+    });
+    let copies = plan.copies.iter().cloned().map(Step::Copy);
+    renames.chain(copies).collect()
 }
 
 /// Every name on the drive that a temporary one must not take, folders included.

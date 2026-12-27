@@ -3,10 +3,12 @@
 
 use crate::core::drive::{DriveId, DrivePath, DriveRole};
 use crate::core::hash::FullHash;
+use crate::core::ignore::IgnoreList;
 use crate::core::location::{FileId, FileRecord, Location};
 use crate::core::media::is_companion;
 use crate::core::run::RunTime;
 use anyhow::{Context, Result};
+use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::iter::Sum;
 
@@ -71,6 +73,8 @@ pub enum Standing {
     /// On main and backup, but full reads of the file have not all agreed.
     Conflict,
     MainOnly,
+    /// On main drives only, and everywhere there on the ignore list, so no backup will have it.
+    Ignored,
     BackupOnly,
     /// Not on both, and on a drive nobody has given a role, which might be either.
     NoRole,
@@ -80,11 +84,12 @@ pub enum Standing {
 }
 
 impl Standing {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Verified,
         Self::Matched,
         Self::Conflict,
         Self::MainOnly,
+        Self::Ignored,
         Self::BackupOnly,
         Self::NoRole,
         Self::RetiredOnly,
@@ -97,6 +102,7 @@ impl Standing {
             Self::Matched => "matched",
             Self::Conflict => "conflict",
             Self::MainOnly => "main_only",
+            Self::Ignored => "ignored",
             Self::BackupOnly => "backup_only",
             Self::NoRole => "no_role",
             Self::RetiredOnly => "retired_only",
@@ -133,6 +139,7 @@ pub fn standings<'a>(
     copies: &'a [CurrentCopy],
     conflicts: &[Check],
     last_paths: &BTreeMap<FileId, DrivePath>,
+    ignore: &IgnoreList,
 ) -> Vec<FileStanding<'a>> {
     let mut by_file: BTreeMap<&FileId, Vec<&CurrentCopy>> = BTreeMap::new();
     for copy in copies {
@@ -146,7 +153,7 @@ pub fn standings<'a>(
             let disagrees = disagreeing.contains(&file.id);
             FileStanding {
                 file,
-                standing: standing(&all, disagrees),
+                standing: standing(&all, disagrees, ignore),
                 disagrees,
                 companion: last_paths
                     .get(&file.id)
@@ -160,7 +167,7 @@ pub fn standings<'a>(
         .collect()
 }
 
-fn standing(copies: &[&CurrentCopy], disagrees: bool) -> Standing {
+fn standing(copies: &[&CurrentCopy], disagrees: bool, ignore: &IgnoreList) -> Standing {
     let on = |role| copies.iter().any(|c| c.role == role);
     let (main, backup) = (on(Some(DriveRole::Main)), on(Some(DriveRole::Backup)));
     if main && backup {
@@ -182,6 +189,10 @@ fn standing(copies: &[&CurrentCopy], disagrees: bool) -> Standing {
     if on(None) {
         Standing::NoRole
     } else if main {
+        let mut on_main = copies.iter().filter(|c| c.role == Some(DriveRole::Main));
+        if on_main.all(|c| ignore.covers(&c.location.drive, &c.location.path)) {
+            return Standing::Ignored;
+        }
         Standing::MainOnly
     } else if backup {
         Standing::BackupOnly
@@ -192,13 +203,19 @@ fn standing(copies: &[&CurrentCopy], disagrees: bool) -> Standing {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 pub struct Total {
     pub files: u64,
     pub bytes: u64,
 }
 
 impl Total {
+    pub fn of(sizes: impl Iterator<Item = u64>) -> Self {
+        let mut total = Self::default();
+        sizes.for_each(|bytes| total.add(bytes));
+        total
+    }
+
     pub fn add(&mut self, bytes: u64) {
         self.files += 1;
         self.bytes += bytes;
@@ -263,7 +280,7 @@ pub fn summarize(files: &[FileStanding]) -> Summary {
     summary
 }
 
-/// Files on main drives only, in one folder of one drive.
+/// Files of one standing, in one folder of one drive.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GapFolder<'a> {
     pub drive: &'a DriveId,
@@ -273,10 +290,10 @@ pub struct GapFolder<'a> {
     pub total: Total,
 }
 
-/// Where the main-only files are. One that is in two folders is listed in both.
-pub fn gaps<'a>(files: &[FileStanding<'a>]) -> Vec<GapFolder<'a>> {
+/// Where the files of one standing are. One that is in two folders is listed in both.
+pub fn gaps<'a>(files: &[FileStanding<'a>], standing: Standing) -> Vec<GapFolder<'a>> {
     let mut folders: BTreeMap<(&str, &DriveId, &str), BTreeMap<&FileId, u64>> = BTreeMap::new();
-    for f in files.iter().filter(|f| f.standing == Standing::MainOnly) {
+    for f in files.iter().filter(|f| f.standing == standing) {
         for c in &f.copies {
             folders
                 .entry((&c.label, &c.location.drive, c.location.path.folder()))
@@ -333,7 +350,14 @@ mod tests {
     }
 
     fn standing_of(copies: &[CurrentCopy]) -> Standing {
-        standings(&[file("a", 10)], copies, &[], &BTreeMap::new())[0].standing
+        standings(
+            &[file("a", 10)],
+            copies,
+            &[],
+            &BTreeMap::new(),
+            &IgnoreList::default(),
+        )[0]
+        .standing
     }
 
     #[test]
@@ -392,7 +416,13 @@ mod tests {
         assert_eq!(standing_of(&two_mains), Standing::MainOnly);
 
         let files = [file("a", 10)];
-        let summary = summarize(&standings(&files, &same_drive, &[], &BTreeMap::new()));
+        let summary = summarize(&standings(
+            &files,
+            &same_drive,
+            &[],
+            &BTreeMap::new(),
+            &IgnoreList::default(),
+        ));
         assert_eq!(
             summary.by_drives,
             [(
@@ -411,7 +441,13 @@ mod tests {
                 bytes: 10
             }
         );
-        let summary = summarize(&standings(&files, &two_mains, &[], &BTreeMap::new()));
+        let summary = summarize(&standings(
+            &files,
+            &two_mains,
+            &[],
+            &BTreeMap::new(),
+            &IgnoreList::default(),
+        ));
         assert_eq!(
             summary.by_drives,
             [(
@@ -444,13 +480,25 @@ mod tests {
             checked: copies[1].checked.clone().unwrap(),
         }];
         let files = [file("a", 10)];
-        let got = standings(&files, &copies, &conflicts, &BTreeMap::new());
+        let got = standings(
+            &files,
+            &copies,
+            &conflicts,
+            &BTreeMap::new(),
+            &IgnoreList::default(),
+        );
         assert_eq!(got[0].standing, Standing::Conflict);
 
-        let main_only = standings(&files, &copies[..1], &conflicts, &BTreeMap::new());
+        let main_only = standings(
+            &files,
+            &copies[..1],
+            &conflicts,
+            &BTreeMap::new(),
+            &IgnoreList::default(),
+        );
         assert_eq!(main_only[0].standing, Standing::MainOnly);
         assert_eq!(summarize(&main_only).disagreeing.files, 1);
-        assert_eq!(gaps(&main_only).len(), 1);
+        assert_eq!(gaps(&main_only, Standing::MainOnly).len(), 1);
     }
 
     #[test]
@@ -461,8 +509,14 @@ mod tests {
             copy(1, MAIN, "DAY 1/A copy", None),
             copy(2, MAIN, "A", None),
         ];
-        let standings = standings(&files, &copies, &[], &BTreeMap::new());
-        let got: Vec<_> = gaps(&standings)
+        let standings = standings(
+            &files,
+            &copies,
+            &[],
+            &BTreeMap::new(),
+            &IgnoreList::default(),
+        );
+        let got: Vec<_> = gaps(&standings, Standing::MainOnly)
             .iter()
             .map(|g| (g.label, g.folder, g.total.files, g.total.bytes))
             .collect();

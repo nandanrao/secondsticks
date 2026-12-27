@@ -27,6 +27,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 const SCHEMA: &str = include_str!("schema.sql");
 const VIEWS: &str = include_str!("views.sql");
 const SCHEMA_VERSION: i64 = 2;
+const LOCK_TRIES: u32 = 10;
 const TO_VERSION_2: &str = include_str!("store/to_version_2.sql");
 
 /// Every table with the column holding its run, ordered so that no row is deleted before the rows
@@ -287,6 +288,11 @@ impl Store {
         )
     }
 
+    /// Whether a file is at a place now.
+    pub fn is_at(&self, place: &Location) -> Result<bool> {
+        Ok(current_row(&self.conn, place)?.is_some())
+    }
+
     pub fn current_locations_on(&self, drive: &DriveId) -> Result<Vec<Location>> {
         locations_on(&self.conn, drive)
     }
@@ -319,6 +325,16 @@ impl Store {
              WHERE file_id = ?1 ORDER BY id",
             [file.as_str()],
             check,
+        )
+    }
+
+    /// Every different full hash a file has had, on any drive. More than one is a conflict.
+    pub fn full_hashes(&self, file: &FileId) -> Result<Vec<FullHash>> {
+        collect(
+            &self.conn,
+            "SELECT DISTINCT full_hash FROM checked_files WHERE file_id = ?1",
+            [file.as_str()],
+            |r| FullHash::new(&r.get::<_, String>(0)?),
         )
     }
 
@@ -442,13 +458,26 @@ impl Store {
         Ok(runs)
     }
 
-    /// What undoing a run would remove. Fails if there is no such run, or later rows depend on it.
+    /// What undoing a run would remove. Fails if there is no such run, it changed files on a drive, or
+    /// later rows depend on it.
     pub fn undoable(&self, run: RunTime) -> Result<RunSummary> {
         let summary = self
             .runs()?
             .into_iter()
             .find(|r| r.run == run)
             .with_context(|| format!("no run at {run}; `secondsticks undo` lists them"))?;
+        let changed: bool = self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM locations WHERE recorded_at = ?1 AND renamed_from IS NOT NULL)
+                 OR EXISTS (SELECT 1 FROM checks WHERE checked_at = ?1 AND method = ?2)",
+            params![run, CheckMethod::CopyReadback.as_str()],
+            |r| r.get(0),
+        )?;
+        ensure!(
+            !changed,
+            "{run} copied or renamed files on a drive. Undo only takes back what the catalog says, and would \
+             leave it wrong about them, so it is refused. The files themselves have to be changed back by hand, \
+             followed by a scan"
+        );
         let dependents = self.dependents(run)?;
         ensure!(
             dependents.is_empty(),
@@ -566,11 +595,20 @@ impl Store {
             .parent()
             .context("the database is not in a folder")?;
         let handle = File::open(folder).with_context(|| format!("opening {}", folder.display()))?;
-        // SAFETY: the descriptor belongs to `handle`, which is open for the whole call.
-        if unsafe { libc::flock(handle.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
-            return Ok(handle);
-        }
-        let error = std::io::Error::last_os_error();
+        let mut tries = 0;
+        let error = loop {
+            // SAFETY: the descriptor belongs to `handle`, which is open for the whole call.
+            if unsafe { libc::flock(handle.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+                return Ok(handle);
+            }
+            // A program that is just being started, such as diskutil, shares its parent's lock for a
+            // moment, even if the parent has let go of it.
+            if tries == LOCK_TRIES {
+                break std::io::Error::last_os_error();
+            }
+            tries += 1;
+            std::thread::sleep(Duration::from_millis(20));
+        };
         if error.kind() == std::io::ErrorKind::WouldBlock {
             bail!(
                 "another secondsticks command is writing to this project, and only one can at a time. \
@@ -580,6 +618,19 @@ impl Store {
         }
         Err(error).with_context(|| format!("locking {}", folder.display()))
     }
+}
+
+fn current_row(conn: &Connection, copy: &Location) -> Result<Option<i64>> {
+    let row = conn
+        .prepare_cached(
+            "SELECT id FROM current_locations WHERE file_id = ?1 AND drive_id = ?2 AND path = ?3",
+        )?
+        .query_row(
+            [copy.file.as_str(), copy.drive.as_str(), copy.path.as_str()],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(row)
 }
 
 /// One command's writing. Only one can exist at a time in a project.
@@ -722,17 +773,7 @@ impl Writer<'_> {
 
     /// The row that says this copy is there now, or `None` if none does.
     fn current_row(&self, copy: &Location) -> Result<Option<i64>> {
-        let row = self
-            .tx
-            .prepare_cached(
-                "SELECT id FROM current_locations WHERE file_id = ?1 AND drive_id = ?2 AND path = ?3",
-            )?
-            .query_row(
-                [copy.file.as_str(), copy.drive.as_str(), copy.path.as_str()],
-                |r| r.get(0),
-            )
-            .optional()?;
-        Ok(row)
+        current_row(&self.tx, copy)
     }
 
     /// Adds the file if it is new. Returns whether it wrote.

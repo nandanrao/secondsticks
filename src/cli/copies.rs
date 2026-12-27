@@ -4,6 +4,7 @@ use crate::cli::drives::{connected, print_drives, rows, DriveRow};
 use crate::cli::{print_json, print_table, Report};
 use crate::core::copies::{gaps, standings, summarize, FileStanding, Standing, Summary, Total};
 use crate::core::drive::{coverage, DriveId, DriveRole};
+use crate::core::ignore::IgnoreList;
 use crate::core::text;
 use crate::io::project::Project;
 use crate::io::store::Store;
@@ -14,8 +15,8 @@ use std::path::Path;
 
 pub fn run(project: &Path, gaps: bool, json: bool) -> Result<()> {
     let project = Project::find(project)?;
-    project.settings()?;
-    with_findings(&project.store()?, &connected()?, |f, standings| {
+    let ignore = project.settings()?.ignore;
+    with_findings(&project.store()?, &ignore, &connected()?, |f, standings| {
         if json {
             return print_json(&json_report(f, standings, gaps));
         }
@@ -30,13 +31,15 @@ pub fn run(project: &Path, gaps: bool, json: bool) -> Result<()> {
 
 fn with_findings<T>(
     store: &Store,
+    ignore: &[String],
     connected: &BTreeSet<DriveId>,
     show: impl FnOnce(&Findings, &[FileStanding]) -> Result<T>,
 ) -> Result<T> {
     let (files, copies) = (store.files()?, store.current_copies()?);
     let conflicts = store.full_hash_conflicts()?;
+    let ignore = IgnoreList::new(ignore, &store.drives()?)?;
     let drives = rows(&store.drives()?, &store.scans()?, &copies, connected);
-    let standings = standings(&files, &copies, &conflicts, &store.last_paths()?);
+    let standings = standings(&files, &copies, &conflicts, &store.last_paths()?, &ignore);
     let findings = Findings {
         summary: summarize(&standings),
         certain: backups_fully_seen(store)?,
@@ -45,6 +48,11 @@ fn with_findings<T>(
             .filter(|d| d.role == Some(DriveRole::Backup.as_str()))
             .map(|d| d.capacity)
             .sum(),
+        unused: ignore
+            .unused(&copies)
+            .into_iter()
+            .map(String::from)
+            .collect(),
         drives,
     };
     show(&findings, &standings)
@@ -56,6 +64,8 @@ struct Findings {
     /// Whether a file not found on a backup can be said not to be there.
     certain: bool,
     backup_capacity: u64,
+    /// Entries of the ignore list that fit no file.
+    unused: Vec<String>,
 }
 
 /// There is a backup drive, and scans have seen everything on every one.
@@ -112,6 +122,9 @@ impl Findings {
                     .into(),
             );
         }
+        for entry in &self.unused {
+            out.push(format!("ignore: {entry:?} fits no cataloged file"));
+        }
         if self.summary.on_main.bytes > self.backup_capacity && self.backup_capacity > 0 {
             out.push("the files on main drives do not fit on the backup drives".into());
         }
@@ -125,6 +138,8 @@ impl Findings {
             Standing::Conflict => "on main and backup, but FULL HASHES DISAGREE",
             Standing::MainOnly if self.certain => "on main only: NOT BACKED UP",
             Standing::MainOnly => "on main, not found on a backup so far",
+            Standing::Ignored if self.certain => "ignored, not backed up anywhere",
+            Standing::Ignored => "ignored, not found on a backup so far",
             Standing::BackupOnly => "on backup only",
             Standing::NoRole => "unclear: on a drive with no role, and not on both",
             Standing::RetiredOnly => "on retired drives only",
@@ -139,6 +154,7 @@ fn print_summary(f: &Findings) {
     println!();
     print_table(&standings_table(f), &[1, 2, 3, 4]);
     println!("\nFiles are counted by contents: one is on a backup if a file with the same contents is anywhere on it.");
+    println!("Whether each one is also in its place there is what `secondsticks plan` says.");
 
     println!();
     let mut table: Vec<Vec<String>> = f
@@ -189,15 +205,34 @@ fn standings_table(f: &Findings) -> Vec<Vec<String>> {
 }
 
 fn print_gaps(f: &Findings, standings: &[FileStanding]) {
-    let total = f.total(Standing::MainOnly);
+    print_folders(f, standings, Standing::MainOnly);
+    if f.total(Standing::Ignored).files > 0 {
+        println!();
+        print_folders(f, standings, Standing::Ignored);
+    }
+    let unclear = f.total(Standing::NoRole);
+    if unclear.files > 0 {
+        println!(
+            "\nNot listed: {} on a drive with no role ({})",
+            text::files(unclear.files),
+            text::bytes(unclear.bytes)
+        );
+    }
+    println!("\nLast full scans:");
+    print_drives(&f.drives);
+    print_warnings(f);
+}
+
+fn print_folders(f: &Findings, standings: &[FileStanding], which: Standing) {
+    let total = f.total(which);
     println!(
         "{}: {}, {}\n",
-        f.describe(Standing::MainOnly),
+        f.describe(which),
         text::files(total.files),
         text::bytes(total.bytes)
     );
     let mut drive = None;
-    let folders = gaps(standings);
+    let folders = gaps(standings, which);
     for group in folders.chunk_by(|a, b| a.drive == b.drive) {
         let first = &group[0];
         if drive.replace(first.drive).is_some() {
@@ -219,21 +254,10 @@ fn print_gaps(f: &Findings, standings: &[FileStanding]) {
     }
     if standings
         .iter()
-        .any(|s| s.standing == Standing::MainOnly && s.copies.len() > 1)
+        .any(|s| s.standing == which && s.copies.len() > 1)
     {
         println!("\nA file in several folders is listed in each, but counted once in the total.");
     }
-    let unclear = f.total(Standing::NoRole);
-    if unclear.files > 0 {
-        println!(
-            "\nNot listed: {} on a drive with no role ({})",
-            text::files(unclear.files),
-            text::bytes(unclear.bytes)
-        );
-    }
-    println!("\nLast full scans:");
-    print_drives(&f.drives);
-    print_warnings(f);
 }
 
 fn print_warnings(f: &Findings) {
@@ -287,6 +311,9 @@ struct CopiesReport {
     warnings: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     gaps: Option<GapsJson>,
+    /// The same for files that only ignored folders have.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ignored: Option<GapsJson>,
 }
 
 #[derive(Serialize)]
@@ -345,13 +372,14 @@ fn json_report(f: &Findings, standings: &[FileStanding], with_gaps: bool) -> Cop
         main_unique_bytes: f.summary.on_main.bytes,
         backup_capacity: f.backup_capacity,
         warnings: f.warnings(),
-        gaps: with_gaps.then(|| gaps_json(standings)),
+        gaps: with_gaps.then(|| gaps_json(standings, Standing::MainOnly)),
+        ignored: with_gaps.then(|| gaps_json(standings, Standing::Ignored)),
     }
 }
 
-fn gaps_json(standings: &[FileStanding]) -> GapsJson {
+fn gaps_json(standings: &[FileStanding], which: Standing) -> GapsJson {
     GapsJson {
-        folders: gaps(standings)
+        folders: gaps(standings, which)
             .into_iter()
             .map(|g| FolderJson {
                 drive: g.label.into(),
@@ -362,7 +390,7 @@ fn gaps_json(standings: &[FileStanding]) -> GapsJson {
             .collect(),
         files: standings
             .iter()
-            .filter(|s| s.standing == Standing::MainOnly)
+            .filter(|s| s.standing == which)
             .map(|s| GapFile {
                 file: s.file.id.to_string(),
                 size: s.file.size,
@@ -396,6 +424,7 @@ mod tests {
     struct Film {
         dir: TempDir,
         store: Store,
+        ignore: Vec<String>,
     }
 
     fn time() -> RunTime {
@@ -427,6 +456,7 @@ mod tests {
             Self {
                 store: Store::open(&path).unwrap(),
                 dir,
+                ignore: Vec::new(),
             }
         }
 
@@ -476,14 +506,14 @@ mod tests {
         }
 
         fn json(&self) -> Value {
-            with_findings(&self.store, &[id(1)].into(), |f, s| {
+            with_findings(&self.store, &self.ignore, &[id(1)].into(), |f, s| {
                 Ok(serde_json::to_value(json_report(f, s, true))?)
             })
             .unwrap()
         }
 
         fn main_only_text(&self) -> &'static str {
-            with_findings(&self.store, &BTreeSet::new(), |f, _| {
+            with_findings(&self.store, &self.ignore, &BTreeSet::new(), |f, _| {
                 Ok(f.describe(Standing::MainOnly))
             })
             .unwrap()
@@ -591,12 +621,37 @@ mod tests {
         assert_eq!(got["standings"]["matched"]["files"], 2);
         assert_eq!(got["companion_standings"]["matched"], one);
         assert_eq!(got["companion_standings"]["main_only"], one);
-        let table = with_findings(&film.store, &BTreeSet::new(), |f, _| {
+        let table = with_findings(&film.store, &film.ignore, &BTreeSet::new(), |f, _| {
             Ok(crate::cli::table_lines(&standings_table(f), &[1, 2, 3, 4]))
         })
         .unwrap();
         let all: Vec<&str> = table.last().unwrap().split_whitespace().skip(5).collect();
         assert_eq!(all.join(" "), "1 file 10 bytes 2 files 20 bytes");
+    }
+
+    #[test]
+    fn ignored_files_are_no_gaps_but_are_still_shown() {
+        let mut film = Film::new();
+        let main = [
+            ("A.MP4", "a"),
+            ("Proxies/A.MP4", "a"),
+            ("Proxies/p.mov", "p"),
+            ("Old/p.mov", "p"),
+            ("Old/kept.mov", "k"),
+        ];
+        film.scan(1, MAIN, &main);
+        film.scan(2, BACKUP, &[("kept.mov", "k")]);
+        film.ignore = ["Drive 1:Proxies", "Drive 1:Old", "**/typo"]
+            .map(String::from)
+            .into();
+        let got = film.json();
+        for (standing, files) in [("main_only", 1), ("ignored", 1), ("matched", 1)] {
+            assert_eq!(got["standings"][standing]["files"], files, "{standing}");
+        }
+        assert_eq!(got["gaps"]["files"][0]["file"], "a");
+        assert_eq!(got["ignored"]["files"][0]["file"], "p");
+        assert_eq!(got["ignored"]["folders"].as_array().unwrap().len(), 2);
+        assert!(got["warnings"].to_string().contains("typo"));
     }
 
     #[test]

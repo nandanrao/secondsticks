@@ -56,6 +56,10 @@ pub fn parked_name(name: &str, number: usize) -> String {
     format!("{PARKED}{number}-{}", name_before_parking(name))
 }
 
+pub fn is_parked(name: &str) -> bool {
+    name_before_parking(name) != name
+}
+
 /// The name a file had before it was parked, or its name now if it is not parked.
 pub fn name_before_parking(name: &str) -> &str {
     name.strip_prefix(PARKED)

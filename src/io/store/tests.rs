@@ -303,7 +303,7 @@ fn undo_restores_every_table_exactly_and_keeps_a_copy() {
             },
             presence: Presence::Here,
         }])?;
-        w.record_check(&at(2, "P", "p"), &full('1'), CheckMethod::CopyReadback)?;
+        w.record_check(&at(2, "P", "p"), &full('1'), CheckMethod::Verify)?;
         w.set_drive_role(&drive(1, "").id, DriveRole::Backup)?;
         w.record_stopped_scan(&drive(1, "").id, &DriveFolder::new("D")?, time(0))?;
         w.annotate(&annotation("p", Kind::ProxyOf, json!({"original": "a"})))?;

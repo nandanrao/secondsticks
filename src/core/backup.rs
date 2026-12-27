@@ -1,7 +1,7 @@
 //! What a backup should look like: the wanted tree, and what may be touched to get there (plan §5.17).
 //! The engine it feeds (`core::reconcile`) knows nothing of backups.
 
-use crate::core::copies::{CurrentCopy, Total};
+use crate::core::copies::CurrentCopy;
 use crate::core::drive::{find_drive, DriveFolder, DriveId, DrivePath, DriveRole, KnownDrive};
 use crate::core::ignore::IgnoreList;
 use crate::core::location::FileId;
@@ -71,42 +71,20 @@ impl Layout {
 
     /// Every folder that may be changed.
     pub fn scope(&self) -> Scope {
-        let spots = self.targets().into_iter();
-        Scope::new(spots.map(|s| (s.drive, s.folder)))
+        Scope::new(self.targets().map(|s| (s.drive.clone(), s.folder.clone())))
     }
 
-    /// The folders of the scope, without those inside another.
-    pub fn targets(&self) -> Vec<Spot> {
-        outermost(self.pairs.iter().map(|p| &p.to).chain(&self.also_move_from))
+    pub fn targets(&self) -> impl Iterator<Item = &Spot> {
+        self.pairs.iter().map(|p| &p.to).chain(&self.also_move_from)
     }
 
-    pub fn sources(&self) -> Vec<Spot> {
-        outermost(self.pairs.iter().map(|p| &p.from))
+    /// Every folder that the plan depends on.
+    pub fn spots(&self) -> impl Iterator<Item = &Spot> {
+        self.pairs.iter().map(|p| &p.from).chain(self.targets())
     }
-}
-
-fn outermost<'a>(spots: impl Iterator<Item = &'a Spot>) -> Vec<Spot> {
-    let mut out: Vec<Spot> = Vec::new();
-    for spot in spots {
-        if out.iter().any(|s| s.covers(spot)) {
-            continue;
-        }
-        out.retain(|s| !spot.covers(s));
-        out.push(spot.clone());
-    }
-    out
 }
 
 impl Spot {
-    /// As the disk compares names.
-    pub fn covers(&self, other: &Self) -> bool {
-        let (mine, theirs) = (key(&self.folder), key(&other.folder));
-        self.drive == other.drive
-            && (mine.as_str().is_empty()
-                || mine == theirs
-                || theirs.folders().any(|f| f == mine.as_str()))
-    }
-
     /// The rest of the path, if the file is in this folder.
     fn path_inside<'a>(&self, place: &'a Place) -> Option<&'a str> {
         if place.drive != self.drive {
@@ -118,7 +96,7 @@ impl Spot {
         };
         let (cut, _) = place.path.as_str().match_indices('/').nth(depth - 1)?;
         let (above, rest) = place.path.as_str().split_at(cut);
-        (NameKey::new(above) == key(&self.folder)).then(|| &rest[1..])
+        (NameKey::new(above) == NameKey::new(self.folder.as_str())).then(|| &rest[1..])
     }
 
     fn join(&self, rest: &str) -> Result<Place> {
@@ -131,10 +109,6 @@ impl Spot {
             path: DrivePath::new(&path)?,
         })
     }
-}
-
-fn key(folder: &DriveFolder) -> NameKey {
-    NameKey::new(folder.as_str())
 }
 
 fn spot(text: &str, drives: &[KnownDrive]) -> Result<Spot> {
@@ -185,68 +159,36 @@ pub struct Request {
     /// The sources and everything known on the target drives.
     pub current: Tree,
     pub wanted: Wanted,
-    /// For each wanted place, where its file is on a source.
+    /// For each wanted place, where to copy its file from.
     pub origins: BTreeMap<Place, Place>,
-    /// One for each entry of the ignore list, in its order.
-    pub ignored: Vec<Ignored>,
     pub clashes: Vec<Clash>,
 }
 
-/// What one entry of the ignore list keeps out of this backup.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Ignored {
-    pub entry: String,
-    pub on_sources: Total,
-    /// Of those, the ones whose contents are not in the wanted tree from any other folder.
-    pub not_backed_up: Vec<Place>,
-    /// Files it fits on the target drives. They stay where they are and are not leftovers.
-    pub on_targets: Total,
-}
-
+/// Ignored files are left out of the wanted tree, and an entry that fits nothing is an error, because the
+/// files it was meant for would be copied.
 pub fn request(layout: &Layout, copies: &[CurrentCopy], ignore: &IgnoreList) -> Result<Request> {
+    if let Some(unused) = ignore.unused(copies).first() {
+        bail!("ignore: {unused:?} fits no cataloged file on any drive. Correct it or take it out");
+    }
     let targets: BTreeSet<&DriveId> = layout.pairs.iter().map(|p| &p.to.drive).collect();
     let mut current = Vec::new();
     let mut wanted = Vec::new();
     let mut origins: BTreeMap<Place, Place> = BTreeMap::new();
     let mut taken: BTreeMap<(DriveId, (NameKey, String)), (FileId, Place)> = BTreeMap::new();
     let mut clashes = Vec::new();
-    let mut ignored: Vec<Ignored> = ignore
-        .entries()
-        .map(|entry| Ignored {
-            entry: entry.to_string(),
-            ..Ignored::default()
-        })
-        .collect();
-    let mut skipped = Vec::new();
-    let mut used = BTreeSet::new();
     for copy in copies {
         let from = Place {
             drive: copy.location.drive.clone(),
             path: copy.location.path.clone(),
         };
-        let entries = ignore.fitting(&from.drive, &from.path);
-        used.extend(entries.iter().copied());
         if targets.contains(&from.drive) {
-            for entry in entries {
-                ignored[entry].on_targets.add(copy.size);
-            }
             current.push((copy.location.clone(), copy.size));
             continue;
         }
         let inside = |p: &Pair| p.from.path_inside(&from).map(|rest| p.to.join(rest));
-        let to: Vec<Place> = layout
-            .pairs
-            .iter()
-            .filter_map(inside)
-            .collect::<Result<_>>()?;
-        if to.is_empty() {
-            continue;
-        }
-        if !entries.is_empty() {
-            for entry in &entries {
-                ignored[*entry].on_sources.add(copy.size);
-            }
-            skipped.push((entries, &copy.location.file, from));
+        let to = layout.pairs.iter().filter_map(inside);
+        let to: Vec<Place> = to.collect::<Result<_>>()?;
+        if to.is_empty() || ignore.covers(&from.drive, &from.path) {
             continue;
         }
         current.push((copy.location.clone(), copy.size));
@@ -271,33 +213,18 @@ pub fn request(layout: &Layout, copies: &[CurrentCopy], ignore: &IgnoreList) -> 
         }
     }
     clashes.sort();
-    if let Some(unused) = (0..ignored.len()).find(|i| !used.contains(i)) {
-        bail!(
-            "in ignore: {:?} fits no cataloged file on any drive. Correct it or take it out",
-            ignored[unused].entry
-        );
-    }
-    let backed_up: BTreeSet<&FileId> = taken.values().map(|(file, _)| file).collect();
-    for (entries, file, place) in skipped {
-        if !backed_up.contains(file) {
-            for entry in entries {
-                ignored[entry].not_backed_up.push(place.clone());
-            }
-        }
-    }
     Ok(Request {
         current: Tree::new(current)?,
         wanted: Wanted::new(Tree::new(wanted)?, layout.scope())?,
         origins,
-        ignored,
         clashes,
     })
 }
 
-/// Leftovers that stop a backup, and those the ignore list covers, which stay where they are.
-pub fn split_leftovers(plan: &Plan, ignore: &IgnoreList) -> (Vec<Item>, Vec<Item>) {
-    let ignored = |i: &Item| ignore.covers(&i.place.drive, &i.place.path);
-    plan.leftovers.iter().cloned().partition(|i| !ignored(i))
+/// Files that nothing wants, without those on the ignore list. Both stay where they are.
+pub fn leftovers(plan: &Plan, ignore: &IgnoreList) -> Vec<Item> {
+    let kept = |i: &&Item| !ignore.covers(&i.place.drive, &i.place.path);
+    plan.leftovers.iter().filter(kept).cloned().collect()
 }
 
 #[cfg(test)]
@@ -384,7 +311,6 @@ mod tests {
     fn several_sources_share_a_target_and_the_rest_is_not_covered() {
         let pairs = [("BF_1:day 1", "Backup:FILM"), ("BF_2:", "Backup:FILM/two")];
         let layout = layout(&pairs, &[]).unwrap();
-        assert_eq!(layout.targets().len(), 1);
         let copies = [
             copy(1, "DAY 1/a.mov", "a"),
             copy(1, "DAY 10/b.mov", "b"),
@@ -396,42 +322,17 @@ mod tests {
         let ignore = IgnoreList::new(&["BF_2:**/proxies".into()], &drives()).unwrap();
         let got = request(&layout, &copies, &ignore).unwrap();
         assert_eq!(wanted(&got), ["FILM/a.mov", "FILM/two/x/c.mov"]);
-        assert_eq!((got.ignored[0].on_sources.files, got.clashes.len()), (1, 0));
+        assert!(got.clashes.is_empty());
         let plan = compare(&got.current, &got.wanted, &BTreeSet::new());
         assert_eq!((plan.copies.len(), plan.leftovers.len()), (2, 0));
     }
 
     #[test]
-    fn every_ignored_entry_says_what_is_backed_up_from_nowhere_else() {
+    fn an_ignore_entry_that_fits_nothing_is_an_error() {
         let layout = layout(&[("BF_1:", "Backup:F")], &[]).unwrap();
-        let copies = [
-            copy(1, "a.mov", "a"),
-            copy(1, "TWIN/a.mov", "a"),
-            copy(1, "X/b.mov", "b"),
-            copy(1, "Y/b.mov", "b"),
-            copy(1, "Y/a.mov", "a"),
-            copy(2, "Z/c.mov", "c"),
-            copy(3, "Y/old.mov", "o"),
-        ];
-        let list = ["BF_1:TWIN", "BF_1:X", "*:Y", "BF_2:Z"].map(String::from);
-        let ignore = IgnoreList::new(&list, &drives()).unwrap();
-        let got = request(&layout, &copies, &ignore).unwrap();
-        let rows: Vec<_> = got
-            .ignored
-            .iter()
-            .map(|i| {
-                (
-                    i.on_sources.files,
-                    i.not_backed_up.len(),
-                    i.on_targets.files,
-                )
-            })
-            .collect();
-        assert_eq!(rows, [(1, 0, 0), (1, 1, 0), (2, 1, 1), (0, 0, 0)]);
-
         let typo = IgnoreList::new(&["BF_1:TWINS".into()], &drives()).unwrap();
-        let error = request(&layout, &copies, &typo).unwrap_err().to_string();
-        assert!(error.contains("TWINS"), "{error}");
+        let error = request(&layout, &[copy(1, "TWIN/a.mov", "a")], &typo).unwrap_err();
+        assert!(error.to_string().contains("TWINS"), "{error}");
     }
 
     #[test]
@@ -468,8 +369,8 @@ mod tests {
         assert_eq!((off.leftovers.len(), off.outside.len()), (0, 1));
         let on = plan(&["Backup:OLD"]);
         assert_eq!((on.renames.len(), on.copies.len()), (1, 0));
-        let (stop, ignored) = split_leftovers(&on, &ignore);
-        assert_eq!(stop[0].place.path.as_str(), "OLD/junk.mov");
-        assert_eq!((stop.len(), ignored.len()), (1, 1));
+        let left = leftovers(&on, &ignore);
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].place.path.as_str(), "OLD/junk.mov");
     }
 }

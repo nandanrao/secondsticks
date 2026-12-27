@@ -461,29 +461,3 @@ fn the_check_finds_names_the_tree_does_not_have() {
         [Problem::FolderThere { to: to(), folder }]
     );
 }
-
-#[test]
-fn totals_count_places_and_bytes() {
-    let current = [
-        (SOURCE, "N", "new"),
-        (TARGET, "A", "a"),
-        (TARGET, "B", "bb"),
-        (TARGET, "C", "c"),
-        (TARGET, "Z", "zzzz"),
-    ];
-    let want = [
-        ("A", "a"),
-        ("D/B", "bb"),
-        ("E", "c"),
-        ("N", "new"),
-        ("M", "new"),
-    ];
-    let of = |files, bytes| Total { files, bytes };
-    let expected = Totals {
-        in_place: of(1, 1),
-        renames: [(Change::FolderOnly, of(1, 2)), (Change::Filename, of(1, 1))].into(),
-        copies: of(2, 6),
-        leftovers: of(1, 4),
-    };
-    assert_eq!(totals(&planned(&current, &want)), expected);
-}

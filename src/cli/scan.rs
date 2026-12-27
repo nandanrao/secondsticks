@@ -49,6 +49,26 @@ pub fn run(project: &Path, folder: &Path, options: Options, json: bool) -> Resul
     print_result(&target, &done, json)
 }
 
+/// Catalogs a folder that stands in for a drive.
+#[cfg(test)]
+pub fn catalog(store: &mut Store, drive: &MountedDrive) -> Result<()> {
+    let folder = DriveFolder::from_path(Path::new(""))?;
+    let target = Target { drive, folder };
+    let mut progress = Progress::new();
+    let done = scan(
+        store,
+        &target,
+        Options {
+            redo: true,
+            dry_run: false,
+        },
+        &|| Ok(()),
+        &mut progress,
+    )?;
+    ensure!(done.completed, "{:?}", done.failed);
+    Ok(())
+}
+
 struct Target<'a> {
     drive: &'a MountedDrive,
     folder: DriveFolder,

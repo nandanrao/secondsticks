@@ -67,6 +67,11 @@ impl Project {
         self.root.join(SETTINGS)
     }
 
+    /// Files made for people and other programs.
+    pub fn out(&self) -> PathBuf {
+        self.root.join("out")
+    }
+
     pub fn backups(&self) -> PathBuf {
         self.root.join("backups")
     }

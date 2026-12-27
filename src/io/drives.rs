@@ -4,7 +4,9 @@ use crate::core::drive::{Drive, DriveId, DrivePath};
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::Value;
 use std::ffi::{CStr, CString, OsStr};
+use std::fs::File;
 use std::io::Write;
+use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -206,19 +208,57 @@ fn parse_volume(v: &Value, mount: PathBuf) -> Result<Volume> {
     })
 }
 
+/// Whether the disk says it is an SSD. Many USB cases do not pass this on, so `None` is common.
+pub fn is_solid_state(mount: &Path) -> Result<Option<bool>> {
+    let info = Command::new("/usr/sbin/diskutil")
+        .args(["info", "-plist"])
+        .arg(mount)
+        .output()
+        .context("running diskutil")?;
+    ensure!(
+        info.status.success(),
+        "diskutil knows nothing of {}",
+        mount.display()
+    );
+    let mut plutil = Command::new("/usr/bin/plutil")
+        .args(["-extract", "SolidState", "raw", "-o", "-", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .context("running plutil")?;
+    plutil
+        .stdin
+        .take()
+        .context("plutil has no input")?
+        .write_all(&info.stdout)?;
+    let found = plutil.wait_with_output()?;
+    Ok(match found.stdout.trim_ascii() {
+        b"true" => Some(true),
+        b"false" => Some(false),
+        _ => None,
+    })
+}
+
 /// The UUID of the volume mounted at exactly this path, straight from the file system.
 fn volume_uuid(mount: &Path) -> Result<DriveId> {
-    #[repr(C, packed(4))]
-    struct Reply {
-        length: u32,
-        uuid: [u8; 16],
-    }
     ensure!(
         statfs(mount)?.mount == mount,
         "nothing is mounted at {}",
         mount.display()
     );
-    let c_path = CString::new(mount.as_os_str().as_bytes())?;
+    let folder = File::open(mount).with_context(|| format!("opening {}", mount.display()))?;
+    uuid_of(&folder).with_context(|| format!("reading the UUID of {}", mount.display()))
+}
+
+/// The UUID of the volume an open file or folder is on. It stays tied to that volume: if the drive is
+/// pulled out, this fails, whatever is at its mount point then.
+pub fn uuid_of(open: &File) -> Result<DriveId> {
+    #[repr(C, packed(4))]
+    struct Reply {
+        length: u32,
+        uuid: [u8; 16],
+    }
     // SAFETY: `attrlist` is plain data, for which all zeroes is a valid value.
     let mut wanted: libc::attrlist = unsafe { std::mem::zeroed() };
     wanted.bitmapcount = libc::ATTR_BIT_MAP_COUNT;
@@ -227,11 +267,11 @@ fn volume_uuid(mount: &Path) -> Result<DriveId> {
         length: 0,
         uuid: [0; 16],
     };
-    // SAFETY: the path is NUL-terminated, and the kernel writes at most the size given into
+    // SAFETY: the descriptor belongs to `open`, and the kernel writes at most the size given into
     // `reply`, whose layout is what it returns for this one attribute.
     let code = unsafe {
-        libc::getattrlist(
-            c_path.as_ptr(),
+        libc::fgetattrlist(
+            open.as_raw_fd(),
             std::ptr::addr_of_mut!(wanted).cast(),
             std::ptr::addr_of_mut!(reply).cast(),
             std::mem::size_of::<Reply>(),
@@ -239,14 +279,12 @@ fn volume_uuid(mount: &Path) -> Result<DriveId> {
         )
     };
     if code != 0 {
-        return Err(std::io::Error::last_os_error())
-            .with_context(|| format!("reading the UUID of {}", mount.display()));
+        return Err(std::io::Error::last_os_error().into());
     }
     let length = reply.length as usize;
     ensure!(
         length == std::mem::size_of::<Reply>(),
-        "{} gives no UUID",
-        mount.display()
+        "the volume gives no UUID"
     );
     let hex: String = reply.uuid.iter().map(|b| format!("{b:02x}")).collect();
     let parts = [

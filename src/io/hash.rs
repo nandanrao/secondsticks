@@ -40,6 +40,36 @@ pub fn quick_fingerprint(path: &Path) -> Result<Fingerprinted> {
     })
 }
 
+/// The ID and size of an open file, read from the drive itself.
+pub fn fingerprint_open(file: &File) -> Result<FileRecord> {
+    let size = file.metadata()?.len();
+    read_from_drive(file, size)?;
+    let id = match fingerprint_sampled(file, size)? {
+        Sampled::Enough(id) => id,
+        Sampled::TooBlank | Sampled::TooSmall => {
+            let mut whole = WholeFingerprint::new(size);
+            let total = read_ahead(file, u64::MAX, |bytes| whole.update(bytes), |_| Ok(()))?;
+            check_length(total, size)?;
+            whole.finish()
+        }
+    };
+    Ok(FileRecord { id, size })
+}
+
+/// The full hash of an open file, read from the drive itself. `progress` is told of each part read,
+/// and can stop the reading by failing.
+pub fn hash_open(file: &File, progress: impl FnMut(u64) -> Result<()>) -> Result<FullHash> {
+    let size = file.metadata()?.len();
+    read_from_drive(file, size)?;
+    let mut hasher = blake3::Hasher::new();
+    let hash = |bytes: &[u8]| {
+        hasher.update(bytes);
+    };
+    let total = read_ahead(file, u64::MAX, hash, progress)?;
+    check_length(total, size)?;
+    Ok(hasher.finalize().into())
+}
+
 /// Reads a whole copy from the drive itself, and gives its full hash if it is still the file the
 /// catalog says, or `None` if it has changed. `progress` is told of each part read, and can stop the
 /// reading by failing.

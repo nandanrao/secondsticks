@@ -1,7 +1,6 @@
 //! Compares a tree with the wanted one and says what would make them match (plan §2.4). Files are matched
 //! by identity, never by name.
 
-use crate::core::copies::Total;
 use crate::core::drive::{DriveId, DrivePath};
 use crate::core::location::{FileId, FileRecord};
 use crate::core::names::{decomposed, folders, name_before_parking, place_key, NameKey};
@@ -377,36 +376,6 @@ impl<'a> Names<'a> {
         };
         (names, clashes.into_values().collect())
     }
-}
-
-/// How much there is of each kind of action, counted in places.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Totals {
-    pub in_place: Total,
-    pub renames: BTreeMap<Change, Total>,
-    pub copies: Total,
-    pub leftovers: Total,
-}
-
-pub fn totals(plan: &Plan) -> Totals {
-    let mut renames: BTreeMap<Change, Total> = BTreeMap::new();
-    for r in &plan.renames {
-        renames.entry(r.change).or_default().add(r.file.size);
-    }
-    Totals {
-        in_place: total(plan.in_place.iter().map(|i| &i.file)),
-        renames,
-        copies: total(plan.copies.iter().map(|c| &c.file)),
-        leftovers: total(plan.leftovers.iter().map(|i| &i.file)),
-    }
-}
-
-fn total<'a>(files: impl Iterator<Item = &'a FileRecord>) -> Total {
-    let mut total = Total::default();
-    for file in files {
-        total.add(file.size);
-    }
-    total
 }
 
 #[cfg(test)]

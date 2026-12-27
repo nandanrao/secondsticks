@@ -84,6 +84,27 @@ enum Cmd {
         json: bool,
     },
 
+    /// Compare the catalog with a backup from the settings, and write down what would make them match.
+    /// Reads only the catalog, so it works with the drives unplugged.
+    Plan {
+        /// Its name under `backups` in the settings.
+        name: String,
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Do what a plan file says, and nothing else. Never deletes or overwrites. Run it again to carry on
+    /// after a stop.
+    Apply {
+        #[arg(value_name = "PLAN FILE")]
+        file: PathBuf,
+        /// Start without asking. For when a person has already approved this plan.
+        #[arg(long)]
+        yes: bool,
+        #[arg(long)]
+        json: bool,
+    },
+
     /// Format test harness: probe real media, invent plausible labels, write manifest.json.
     Fixture {
         folder: PathBuf,
@@ -173,6 +194,8 @@ fn run(cmd: Cmd) -> Result<ExitCode> {
             json,
         } => cli::drives::set_role(&here, &drive, role, json || also),
         Cmd::Copies { gaps, json } => cli::copies::run(&here, gaps, json),
+        Cmd::Plan { name, json } => return cli::plan::run(&here, &name, json),
+        Cmd::Apply { file, yes, json } => return cli::apply::run(&here, &file, yes, json),
         Cmd::Fixture { folder, script } => build_fixture(&folder, script.as_deref()),
         Cmd::Emit {
             folder,

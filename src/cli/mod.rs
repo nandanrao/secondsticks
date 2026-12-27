@@ -1,8 +1,10 @@
 //! One file per command, and what they share: how a result is printed (plan §2.2).
 
+pub mod apply;
 pub mod copies;
 pub mod drives;
 pub mod init;
+pub mod plan;
 mod progress;
 pub mod scan;
 pub mod undo;
