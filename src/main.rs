@@ -39,7 +39,7 @@ enum Cmd {
         json: bool,
     },
 
-    /// Catalog the video and audio on a drive, or in a folder of one. Only reads from it.
+    /// Catalog the footage and companion files on a drive, or in a folder of one. Only reads from it.
     Scan {
         folder: PathBuf,
         /// Fingerprint files again even if their path and size have not changed.

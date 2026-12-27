@@ -35,8 +35,8 @@ Plug drives in as they fit, in any order, and scan each one:
 secondsticks scan "/Volumes/BF_1"
 ```
 
-- It catalogs video, audio and their companion files (XML, CPF, MIF, HPRJ, MHL and TXT, such as checksum lists), and counts the other files it left out by extension. **Look through that list:** a camera format
-  it does not know would be there.
+- It catalogs video, audio and their companion files (XML, CPF, MIF, HPRJ, MHL and TXT, such as checksum lists), and counts the
+  other files it left out by extension. **Look through that list:** a camera format it does not know would be there.
 - `--dry-run` shows what it would read, without saving.
 - It can be stopped at any time. Run it again and it carries on.
 - Scan the whole drive at least once. A scan of one folder is fine for an update.
